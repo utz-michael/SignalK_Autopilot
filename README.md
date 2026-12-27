@@ -44,6 +44,7 @@ flowchart LR
 SignalK_Autopilot/
 ├── esp32_autopilot_c3/        ESP32-C3-Firmware (Arduino-Sketch, PlatformIO)
 │   ├── esp32_autopilot_c3.ino
+│   ├── Panel.h                Weboberfläche und Messfahrtauswertung
 │   └── platformio.ini
 └── signalk-local-gui/         Signal-K-Plugin (Webapp + HTTP-Proxy) für die ESP-Webseite
     ├── index.js               Plugin: Proxy unter /plugins/signalk-local-gui/site/
@@ -62,7 +63,7 @@ SignalK_Autopilot/
 | Treiber | ARCELI TB6600 (optogekoppelte Eingänge) |
 | Motor | NEMA 17 Schrittmotor |
 | Mechanik | Reibrad, das am Außendurchmesser des Lenkrads angreift (ausrückbar!) |
-| Antrieb | Motorboot als Vollgleiter mit Z-Antrieb, Autopilot nur in Verdrängerfahrt bis max. 15 km/h |
+| Antrieb | Motorboot als Vollgleiter mit Z-Antrieb, Autopilot nur in Verdrängerfahrt bei 9–12 km/h |
 | GPS | Garmin 24xd (NMEA 2000) |
 | Kompass | Maretron SSC300 (NMEA 2000): Magnetkurs, Nick, Roll, ROT |
 | Ruderwinkel | −40° bis +40°, als `steering.rudderAngle` in Signal K |
@@ -117,12 +118,12 @@ Der Autopilot geht mit Alarmmeldung in **Standby** bei:
 | Ursache | Standard |
 |---|---|
 | Kurs- oder Ruderdaten älter als Timeout | 1000 ms |
-| Geschwindigkeit über Limit | 15 km/h |
-| Ruderwinkel unplausibel | > 45° |
+| SOG außerhalb des Fensters oder älter als 3 s | 9–12 km/h |
+| Ruderwinkel unplausibel | > 40° |
 | Kursabweichung dauerhaft zu groß | > 60° länger als 10 s |
 | Motor läuft, Ruder bewegt sich nicht (Reibrad rutscht oder Blockade) | 3 s |
 
-Zusätzlich fährt der Motor nie weiter, wenn der Ruderwinkel das konfigurierte Limit plus 5° erreicht hat. AUTO lässt sich nur einschalten, wenn aktuelle Daten vorliegen und die Geschwindigkeit unter dem Limit liegt.
+AUTO erfordert aktuelle Kurs-, Ruder- und SOG-Daten sowie eine aktive Signal-K-Verbindung. Eine Unterbrechung der Regelschleife über 250 ms führt beim nächsten Durchlauf zu Standby. Der Motor kann während einer blockierten Schleife weiterlaufen und nach einem Stoppbefehl nachlaufen. Ein mechanisch ausrückbarer Antrieb und ein unabhängiger Hardware-Not-Aus bleiben erforderlich.
 
 ## Installation: ESP-Firmware
 
@@ -130,7 +131,7 @@ Zusätzlich fährt der Motor nie weiter, wenn der Ruderwinkel das konfigurierte 
 
 ```bash
 cd esp32_autopilot_c3
-pio run -t upload
+pio run
 ```
 
 `platformio.ini` ist für das Board `lolin_c3_mini` vorbereitet und nutzt die Partitionstabelle `huge_app.csv` (ohne OTA, rund 3 MB für die App). Benötigte Bibliotheken werden automatisch geladen:
@@ -144,12 +145,12 @@ pio run -t upload
 1. ESP32-Board-Paket (Arduino-ESP32) installieren, Board **ESP32C3 Dev Module** bzw. das passende C3-Mini-Board wählen.
 2. Bibliotheken über den Bibliotheksverwalter installieren: **WebSockets** (Markus Sattler), **ArduinoJson** (Version 7), **FastAccelStepper**.
 3. Einstellungen: *Partition Scheme* = **Huge APP**, *USB CDC On Boot* = **Enabled**.
-4. Sketch `esp32_autopilot_c3.ino` öffnen und hochladen.
+4. `Panel.h` im selben Ordner wie `esp32_autopilot_c3.ino` belassen. Sketch öffnen und zuerst nur kompilieren.
 
 ### Erster Start
 
 1. Im Sketch können `DEFAULT_SSID` und `DEFAULT_PASS` gesetzt werden. Alternativ konfigurierst du das WLAN später über die Webseite.
-2. Findet der ESP kein WLAN, öffnet er nach 15 s ein eigenes Netz **`Autopilot-Setup`**. Die Konfiguration erreichst du dann unter `http://192.168.4.1/`.
+2. Findet der ESP kein WLAN, öffnet er nach 15 s das passwortgeschützte Netz **`Autopilot-Setup`**. Im seriellen Monitor (115200 Baud, Zeilenende LF) im Standby `keys` senden. Der ESP zeigt separat das Setup-Passwort und den Bediencode für die Webseite. Diese bleiben im NVS gespeichert. Die Konfiguration erreichst du dann unter `http://192.168.4.1/`.
 3. Im WLAN des Bootes ermittelst du die IP des ESP über die serielle Ausgabe (115200 Baud) oder die Geräteliste deines Routers und rufst `http://<ESP-IP>/` auf.
 4. Unter ⚙ **Konfiguration** den **Signal-K-Host** eintragen (Standard `10.10.1.42`, Port `3000`), speichern, **Neustart**.
 
@@ -201,7 +202,7 @@ sudo systemctl restart signalk
 
 - Der Proxy arbeitet nur mit **HTTP, nicht mit WebSockets**. Die Autopilot-Oberfläche kommt damit zurecht, weil sie nur HTTP-Aufrufe nutzt (Statusabfrage alle 400 ms, Befehle per POST).
 - Teste am Liegeplatz, ob **Speichern der Konfiguration** und der **Jog-Knopf** über den Proxy funktionieren. Falls nicht, rufe die Seite des ESP direkt auf (`http://<ESP-IP>/`).
-- Nur im vertrauenswürdigen LAN betreiben: Der Proxy entfernt Frame-Sicherheitsheader, und die ESP-Seite hat keinen Passwortschutz. Signal K nicht ins Internet freigeben.
+- Nur im vertrauenswürdigen LAN betreiben: Der Proxy entfernt Frame-Sicherheitsheader, und der Bediencode wird per HTTP übermittelt. Signal K nicht ins Internet freigeben.
 
 ## Bedienung
 
@@ -214,6 +215,21 @@ Die Weboberfläche ist an das Layout eines Autopilot-Bedienteils (Garmin GHC 20)
 - **Tasten:** `◄◄10`, `◄1`, **AUTO/STANDBY**, `1►`, `10►►`. Die Pfeiltasten wirken nur in AUTO.
 - **Alarmbanner:** blinkend rot mit Ursache, sobald der Autopilot in Standby fällt
 - **⚙ Zahnrad:** Konfiguration und Ruder-Test (Jog)
+
+## Messfahrt und Reglervergleich
+
+**Versuchsstand ohne Freigabe für den Betrieb an Bord.** Vor dem ersten Test den Antrieb ausrücken. In der Simulation zuerst die Sensorvorzeichen prüfen, dann Ausfall der Sensordaten, Grenzwerte und Stopp testen. Bei alten Einstellungen über 12 km/h begrenzt die Firmware das Maximum auf 12. Ungültige gespeicherte Einstellungen sperren den Antrieb bis zur Korrektur und zum Neustart.
+
+1. Im Standby den Bediencode über USB abrufen. Den Code nur in der eigenen Oberfläche eingeben. Er bleibt bis zum Neuladen im Arbeitsspeicher der Seite.
+2. Bei stabiler Fahrt im Geschwindigkeitsfenster und gültigem ROT-Sensor in AUTO auf **Start** tippen. Eine zweite Person sollte die Anzeige bedienen. Kurs und Browserfenster für 120 s beibehalten. Die Messung selbst sendet keine Stellbefehle.
+3. **Abbrechen** beendet nur die Messung. **STANDBY** stoppt die Regelung. Eine unterbrochene Browser-Verbindung beendet die Aufzeichnung, der ESP kann weiter in AUTO bleiben. Beim Verlassen des Geschwindigkeitsbereichs schaltet der ESP auf Standby. Wiederaufnahme nur manuell.
+4. **CSV** vor dem Schließen sichern. Die Daten bleiben nur im Browser. Zeit ab Start und ESP-Zeit in ms, Winkel in Grad, ROT in °/s, SOG in km/h. Der Browser fragt etwa alle 400 ms ab. Lücken über einer Sekunde, Kurswechsel und fehlende Sensordaten brechen die Messung ab.
+5. Die Anzeige nennt den quadratischen Mittelwert des Kursfehlers (RMS). Ein vereinfachtes Giermodell schätzt die Wirkung des Ruders und die Dämpfung aus den ersten 65 % der Daten. Der Rest dient zur Gegenprobe. Bei zu wenig Bewegung oder schlechter Vorhersage entfällt der Vorschlag.
+6. Nur in der Simulation werden Kursabweichungen von ±5° und Stellzeiten von 0,5 und 1,5 s bei angenommenen 5°/s geprüft. Die Suche variiert Kp und Kd jeweils um maximal 10 %. Die gewichtete Summe aus quadriertem Kursfehler, Drehrate und Rudergeschwindigkeit muss für beide Stellzeiten um über 2 % sinken. Reibung, Spiel, Wellen und reale Antriebsverzögerungen können wesentlich abweichen. Ein Vorschlag ist keine Aussage über die Stabilität des realen Bootes. Keine automatische Übernahme, keine Änderung der bisherigen Kp/Kd-Startwerte.
+
+### Tests ohne Boot
+
+Im Projektordner `python3 tests/check.py` mit g++ und Node.js ab Version 18 ausführen. `node tests/proxy.js` prüft das Plugin mit einem lokalen HTTP-Testserver. Die Tests verwenden Ausschnitte der tatsächlichen Regellogik und der Webauswertung mit simulierten Sensoren und Motor. Für den vollständigen Build im Ordner `esp32_autopilot_c3` den Befehl `pio run` verwenden.
 
 ## Konfiguration
 
@@ -231,7 +247,7 @@ Alle Werte lassen sich auf der Webseite unter ⚙ ändern und werden im Flash de
 | Motor min. / max. Hz | 80 / 4000 | Drehzahlgrenzen |
 | Motor Beschleunigung | 6000 Hz/s | Rampe |
 | Jog-Geschwindigkeit | 800 Hz | für den Ruder-Test |
-| Max. Geschwindigkeit | 15 km/h | darüber Standby |
+| Obergrenze AUTO | 12 km/h | einstellbar 9–12, Untergrenze fest 9 km/h |
 | Sensor-Timeout | 1000 ms | ältere Daten lösen Standby aus |
 | Max. Kursabweichung / Dauer | 60° / 10 s | dauerhaft größer → Standby |
 | Motor-/Ruder-/ROT-Vorzeichen invertieren | aus | Anpassung an Einbaulage |
@@ -263,7 +279,7 @@ Die Webseite nutzt diese Endpunkte. Sie können auch für eigene Tests verwendet
 | GET/POST | `/api/config` | Konfiguration lesen/schreiben |
 | POST | `/api/reboot` | Neustart |
 
-> Die Schnittstelle ist **nicht passwortgeschützt**. Jeder im Netzwerk des Bootes kann den Autopiloten bedienen. Nicht ins Internet freigeben.
+> Webseite, Status und STANDBY sind ohne Anmeldung erreichbar. Für alle anderen aufgeführten Aufrufe ist der Header `X-Autopilot-Key` mit dem Bediencode erforderlich. Auch andere Teilnehmer können daher STANDBY auslösen. Konfiguration und Neustart nur bei inaktivem Rudertest in Standby. Die Webseite sendet die Konfiguration im POST-Body. Die Verbindung zum ESP ist unverschlüsselt, auch das optionale Signal-K-Token in der WebSocket-URL. Nur in einem getrennten, vertrauenswürdigen Bordnetz verwenden. Wer Zugriff auf den seriellen Anschluss hat, kann die Codes lesen.
 
 ## Fehlersuche
 
@@ -271,8 +287,8 @@ Die Webseite nutzt diese Endpunkte. Sie können auch für eigene Tests verwendet
 |---|---|
 | Overlay "ESP nicht erreichbar" | ESP nicht im WLAN, falsche IP, Browser im anderen Netz |
 | Signal-K-Anzeige rot | Host/Port falsch, Signal-K-Security aktiv (Token eintragen) |
-| AUTO lässt sich nicht einschalten | Kurs- oder Ruderdaten fehlen, Geschwindigkeit über Limit |
-| Standby mit "Sensordaten fehlen" | Pfade liefern keine Updates (im Signal-K-Data-Browser prüfen) |
+| AUTO lässt sich nicht einschalten | Signal K, Kurs, Ruder, SOG, Antrieb und Geschwindigkeitsfenster prüfen |
+| Standby mit "Signal K / Kurs / Ruder fehlen" | Pfade liefern keine Updates (im Signal-K-Data-Browser prüfen) |
 | Standby mit "Ruder reagiert nicht" | Reibrad rutscht, Motor zu schwach, Endanschlag, Ruderwinkel-Vorzeichen falsch |
 | Ruder pendelt | `kv` zu groß, Latenz, `Kd` zu klein |
 | ESP bootet nicht mit angeschlossenem Treiber | GPIO2 (STEP) ist Strapping-Pin: anderen Pin wählen (z. B. GPIO4) |
