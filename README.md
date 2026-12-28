@@ -4,6 +4,8 @@ Kurs-Autopilot für ein Motorboot: Ein **ESP32-C3 Mini** treibt über einen Schr
 
 > **Status: experimentell.** Die Software ersetzt keine Wache und kein Handsteuern. Bitte zuerst am Liegeplatz testen (siehe [Inbetriebnahme](#inbetriebnahme)).
 
+> **Zugriff ohne Anmeldung.** Wer den ESP oder den Signal-K-Proxy erreicht, kann den Autopiloten bedienen und seine Konfiguration ändern. Beide Zugänge vor der Inbetriebnahme auf vertrauenswürdige Geräte im getrennten Bordnetz beschränken. Keine Freigabe für Gäste oder Internet.
+
 ## OMC Cobra – Messfahrt bei 9–12 km/h
 
 Dieses Profil verwendet **vorläufig ±30°** für den OMC Cobra von 1989 (5,8 l). Das sind 60° Gesamtweg. Die tatsächlichen Anschläge und die angenommenen 62 STEP-Impulse pro Grad müssen am Einbau geprüft werden. Der Winkel ist kein bestätigter Herstellerwert.
@@ -16,7 +18,7 @@ Dieses Profil verwendet **vorläufig ±30°** für den OMC Cobra von 1989 (5,8 l
 
 Die Regelung wertet den Ruderwinkelsensor aus. Die Impulszahlen dienen zur Umrechnung. Die Firmware zählt damit keine absolute Ruderposition. Bei 5°/s ergeben sich rechnerisch 310 Hz, sofern die konfigurierte Motorgrenze das zulässt. Die tatsächliche Abschaltgrenze kann näher an der Mitte liegen, etwa durch eine größere Bremsreserve. Der Rudertest fährt bei der Standardkonfiguration höchstens bis zur Befehlsgrenze von 15° nach außen. Mechanischer Nachlauf ist möglich.
 
-**Nach dem Update** im Standby unter ⚙ die [Mechanik prüfen](#mechanik-eintragen). AUTO und Rudertest bleiben bis zur Bestätigung gesperrt.
+**Nach dem Update** im Standby unter **Einstellungen** die [Mechanik prüfen](#mechanik-eintragen). AUTO und Rudertest bleiben bis zur Bestätigung gesperrt.
 
 ## Inhalt
 
@@ -165,9 +167,9 @@ pio run
 ### Erster Start
 
 1. Im Sketch können `DEFAULT_SSID` und `DEFAULT_PASS` gesetzt werden. Alternativ konfigurierst du das WLAN später über die Webseite.
-2. Findet der ESP kein WLAN, öffnet er nach 15 s das passwortgeschützte Netz **`Autopilot-Setup`**. Im seriellen Monitor (115200 Baud, Zeilenende LF) im Standby `keys` senden. Der ESP zeigt separat das Setup-Passwort und den Bediencode für die Webseite. Diese bleiben im NVS gespeichert. Die Konfiguration erreichst du dann unter `http://192.168.4.1/`.
+2. Findet der ESP kein WLAN, öffnet er nach 15 s das passwortgeschützte Netz **`Autopilot-Setup`**. Im seriellen Monitor (115200 Baud, Zeilenende LF) im Standby `keys` senden. Der ESP zeigt das gespeicherte Passwort für das Setup-WLAN. Es bleibt beim Update erhalten. Die Konfiguration erreichst du dann unter `http://192.168.4.1/`.
 3. Im WLAN des Bootes ermittelst du die IP des ESP über die serielle Ausgabe (115200 Baud) oder die Geräteliste deines Routers und rufst `http://<ESP-IP>/` auf.
-4. Unter ⚙ **Konfiguration** den **Signal-K-Host** eintragen (Standard `10.10.1.42`, Port `3000`), speichern, **Neustart**.
+4. Unter **Einstellungen → Netzwerk** den **Signal-K-Host** eintragen (Standard `10.10.1.42`, Port `3000`), speichern, **Neustart**.
 
 > Änderungen an WLAN, Hostname und Signal-K-Verbindung wirken erst nach einem Neustart. Reglerparameter wirken sofort.
 
@@ -217,25 +219,23 @@ sudo systemctl restart signalk
 
 - Der Proxy arbeitet nur mit **HTTP, nicht mit WebSockets**. Die Autopilot-Oberfläche kommt damit zurecht, weil sie nur HTTP-Aufrufe nutzt (Statusabfrage alle 400 ms, Befehle per POST).
 - Teste am Liegeplatz, ob **Speichern der Konfiguration** und der **Jog-Knopf** über den Proxy funktionieren. Falls nicht, rufe die Seite des ESP direkt auf (`http://<ESP-IP>/`).
-- Nur im vertrauenswürdigen LAN betreiben: Der Proxy entfernt Frame-Sicherheitsheader, und der Bediencode wird per HTTP übermittelt. Signal K nicht ins Internet freigeben.
+- Die Webseite und die HTTP-Schnittstelle des ESP benötigen keine Anmeldung. Eine bestehende Anmeldung am Signal-K-Server bleibt davon unabhängig. Der Proxy entfernt Frame-Sicherheitsheader.
 
 ## Bedienung
 
-Die Weboberfläche ist an das Layout eines Autopilot-Bedienteils (Garmin GHC 20) angelehnt und für Handy und Tablet im Dunkeldesign ausgelegt.
+Auf dem **9-Zoll-Display mit 1024 × 768 Pixeln** nutzt das Panel das Querformat. Maßgeblich ist der Platz im Signal-K-Fenster. Ab 740 × 520 CSS-Pixeln stehen die Anzeigen nebeneinander, bei geringerer Höhe oder Breite untereinander. Nach dem Firmware-Update die Webapp neu laden. Das Plugin kann unverändert bleiben.
 
-- **Statuszeile:** STANDBY/AUTO und Verbindungsanzeige zu Signal K
-- **Kompassrose:** drehende Rose mit digitalem Kurs, Soll-Marker (nur in AUTO) und Steuerstrich
-- **Ruderanzeige:** Backbord (rot) und Steuerbord (grün), Ist-Zeiger und Soll-Marke
-- **Messwerte:** Ruderwinkel (P/S), Geschwindigkeit über Grund, Drehrate
-- **Tasten:** `◄◄10`, `◄1`, **AUTO/STANDBY**, `1►`, `10►►`. Die Pfeiltasten wirken nur in AUTO.
-- **Alarmbanner:** blinkend rot mit Ursache, sobald der Autopilot in Standby fällt
-- **⚙ Zahnrad:** Konfiguration und Ruder-Test (Jog)
+- Links zeigt die Kompassrose den Magnetkurs, darunter stehen Sollkurs und Abweichung (Soll minus Ist). Der orange Zeiger markiert den Bug, die blaue Marke den Sollkurs.
+- Rechts stehen Geschwindigkeit über Grund, Drehrate und Ruderwinkel. Weiß zeigt die aktuelle Ruderstellung, Hellblau die Sollstellung. Darunter liegt die Messfahrt mit CSV-Export.
+- Unten liegen **−10°, −1°, AUTO/STANDBY, +1°, +10°**. Die Winkel ändern in AUTO den Zielkurs. **STANDBY** stoppt die Regelung. Ein roter Hinweis zeigt den Alarmgrund.
+- Das **Reglersymbol oben rechts** öffnet im Standby die Einstellungen. Die Bereiche heißen **Mechanik**, **Regelung**, **Motor**, **Grenzen**, **Netzwerk** und **Rudertest**. Beim Wechsel der Bereiche bleiben Eingaben erhalten. **Speichern** übernimmt die Werte aller Bereiche. **Zurück** verwirft ungespeicherte Eingaben.
+- Für den Rudertest die Taste der gewünschten Seite gedrückt halten. Der letzte Befehl gilt bis zu 400 ms, danach kann der Antrieb noch nachlaufen. **STOP / Alarm quittieren** sendet Standby.
 
 ## Messfahrt und Reglervergleich
 
 **Versuchsstand ohne Freigabe für den Betrieb an Bord.** Vor dem ersten Test den Antrieb ausrücken. In der Simulation zuerst die Sensorvorzeichen prüfen, dann Ausfall der Sensordaten, Grenzwerte und Stopp testen. Bei alten Einstellungen über 12 km/h begrenzt die Firmware das Maximum auf 12. Ungültige gespeicherte Einstellungen sperren den Antrieb bis zur Korrektur und zum Neustart.
 
-1. Im Standby den Bediencode über USB abrufen. Den Code nur in der eigenen Oberfläche eingeben. Er bleibt bis zum Neuladen im Arbeitsspeicher der Seite.
+1. Im Standby die Mechanik und die angezeigten Grenzen überprüfen. Sicherstellen, dass nur die vorgesehenen Geräte Zugriff auf den ESP und den Signal-K-Proxy haben.
 2. Bei stabiler Fahrt im Geschwindigkeitsfenster und gültigem ROT-Sensor in AUTO auf **Start** tippen. Eine zweite Person sollte die Anzeige bedienen. Kurs und Browserfenster für 120 s beibehalten. Die Messung selbst sendet keine Stellbefehle.
 3. **Abbrechen** beendet nur die Messung. **STANDBY** stoppt die Regelung. Eine unterbrochene Browser-Verbindung beendet die Aufzeichnung, der ESP kann weiter in AUTO bleiben. Beim Verlassen des Geschwindigkeitsbereichs schaltet der ESP auf Standby. Wiederaufnahme nur manuell.
 4. **CSV** vor dem Schließen sichern. Die Daten bleiben nur im Browser. Zeit ab Start und ESP-Zeit in ms, Winkel in Grad, ROT in °/s, SOG in km/h. Der Browser fragt etwa alle 400 ms ab. Lücken über einer Sekunde, Kurswechsel und fehlende Sensordaten brechen die Messung ab.
@@ -248,7 +248,7 @@ Im Projektordner `python3 tests/check.py` mit g++ und Node.js ab Version 18 ausf
 
 ## Konfiguration
 
-Alle Werte lassen sich auf der Webseite unter ⚙ ändern und werden im Flash des ESP gespeichert.
+Alle Werte lassen sich auf der Webseite unter **Einstellungen** ändern und werden im Flash des ESP gespeichert.
 
 | Parameter | Standard | Bedeutung |
 |---|---|---|
@@ -270,7 +270,7 @@ Alle Werte lassen sich auf der Webseite unter ⚙ ändern und werden im Flash de
 
 ### Mechanik eintragen
 
-**Nach dem Update bleiben AUTO und Jog gesperrt**, bis alle Messwerte vorliegen und **Mechanik am Antrieb geprüft** aktiviert ist. Beim Laden deckelt die Firmware ältere Sollgrenzen auf 10° und Anschläge auf 30° pro Seite. Kleinere Werte und eingetragene Schrittzahlen bleiben erhalten. Bei einem früheren Profil ohne Bestätigung, einem gekürzten Anschlag oder einer unterbrochenen Speicherung ist eine erneute Prüfung erforderlich. Im Standby unter ⚙ die Werte eintragen, speichern und die angezeigten Grenzen kontrollieren. Die Firmware fährt zur Kalibrierung keine Anschläge an. Messwerte extern am Prüfstand ermitteln. Die Zahlen in `Berechnung.xlsx` sind keine bestätigte Kalibrierung für den montierten Antrieb.
+**Nach dem Update bleiben AUTO und Jog gesperrt**, bis alle Messwerte vorliegen und **Mechanik am Antrieb geprüft** aktiviert ist. Beim Laden deckelt die Firmware ältere Sollgrenzen auf 10° und Anschläge auf 30° pro Seite. Kleinere Werte und eingetragene Schrittzahlen bleiben erhalten. Bei einem früheren Profil ohne Bestätigung, einem gekürzten Anschlag oder einer unterbrochenen Speicherung ist eine erneute Prüfung erforderlich. Im Standby unter **Einstellungen** die Werte eintragen, speichern und die angezeigten Grenzen kontrollieren. Die Firmware fährt zur Kalibrierung keine Anschläge an. Messwerte extern am Prüfstand ermitteln. Die Zahlen in `Berechnung.xlsx` sind keine bestätigte Kalibrierung für den montierten Antrieb.
 
 | Eingabe und API-Schlüssel | Einheit | Erstwert und Bedeutung |
 |---|---|---|
@@ -320,7 +320,9 @@ Die Webseite nutzt diese Endpunkte. Sie können auch für eigene Tests verwendet
 | GET/POST | `/api/config` | Konfiguration lesen/schreiben |
 | POST | `/api/reboot` | Neustart |
 
-> Webseite, Status und STANDBY sind ohne Anmeldung erreichbar. Für alle anderen aufgeführten Aufrufe ist der Header `X-Autopilot-Key` mit dem Bediencode erforderlich. Auch andere Teilnehmer können daher STANDBY auslösen. Konfiguration und Neustart nur bei inaktivem Rudertest in Standby. Die Webseite sendet die Konfiguration im POST-Body. Die Verbindung zum ESP ist unverschlüsselt, auch das optionale Signal-K-Token in der WebSocket-URL. Nur in einem getrennten, vertrauenswürdigen Bordnetz verwenden. Wer Zugriff auf den seriellen Anschluss hat, kann die Codes lesen.
+Alle Endpunkte sind ohne Passwort, Sitzung oder speziellen API-Schlüssel erreichbar. Steuerbefehle und Konfigurationsänderungen sind POST-Anfragen. Bei erkennbar fremden Browseranfragen prüft der ESP die mitgesendeten Herkunftsangaben. Diese Prüfung bietet keine Zugriffskontrolle, da die Angaben fehlen können, insbesondere beim Proxy. STANDBY bleibt jederzeit aufrufbar. Die bestehenden Prüfungen für Betriebszustand, Sensoren und Mechanik gelten weiterhin.
+
+**Netzwerkdaten** werden per HTTP übertragen. Die Konfigurationsabfrage liefert für WLAN-Passwort und Signal-K-Token leere Felder. Bei unverändertem Ziel behalten leere Eingaben den gespeicherten Wert. Bei Wechsel der SSID das WLAN-Passwort neu eintragen, bei Änderung von Signal-K-Host oder Port das Token. Sonst löscht der ESP den zugehörigen alten Wert beim Speichern, damit er ihn nicht an ein neues Ziel sendet. Der optionale Token wird in der unverschlüsselten WebSocket-URL übertragen.
 
 ## Fehlersuche
 

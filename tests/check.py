@@ -153,7 +153,7 @@ int main(){
   puts("Control checks passed");
 }
 """
-js = section("// Passive Messfahrt", "let key=") + r"""
+js = section("// Passive Messfahrt", "async function api(") + r"""
 const assert=require('node:assert/strict');
 const dom={}, $=id=>dom[id]??={}, au=true, w180=x=>(x+540)%360-180;
 const s={target:0,heading:359,ms:1000,rotSensor:true,rot:0,sog:10,rudder:0,

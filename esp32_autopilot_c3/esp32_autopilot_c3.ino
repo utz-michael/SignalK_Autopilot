@@ -395,29 +395,31 @@ WebServer server(80);
 
 #include "Panel.h"
 
-String accessKey, setupKey;
-void initKeys() {
+String setupKey;
+void initSetupWifiKey() {
   Preferences keys;
-  keys.begin("apKeys", false);
-  for (String* key : {&accessKey, &setupKey}) {
-    const char* name = key == &accessKey ? "panel" : "wifi";
-    *key = keys.getString(name, "");
-    if (key->length() != 24) {
-      char buf[25];
-      snprintf(buf, sizeof(buf), "%08lx%08lx%08lx", (unsigned long)esp_random(),
-               (unsigned long)esp_random(), (unsigned long)esp_random());
-      *key = buf;
-      keys.putString(name, *key);
-    }
+  if (!keys.begin("apKeys", false)) return;
+  if (keys.isKey("panel")) keys.remove("panel");
+  setupKey = keys.getString("wifi", "");
+  if (setupKey.length() != 24) {
+    char buf[25];
+    snprintf(buf, sizeof(buf), "%08lx%08lx%08lx", (unsigned long)esp_random(),
+             (unsigned long)esp_random(), (unsigned long)esp_random());
+    setupKey = buf;
+    keys.putString("wifi", setupKey);
   }
   keys.end();
-  Serial.println("USB: 'keys' fuer Bediencode und Setup-WLAN");
+  Serial.println("USB: 'keys' fuer Setup-WLAN");
 }
 
-bool authorized() {
-  if (accessKey.length() == 24 && server.header("X-Autopilot-Key") == accessKey) return true;
-  server.send(401, "text/plain", "Bediencode erforderlich");
-  return false;
+// Best-effort browser check only. No secret or user session is required.
+// The Signal K proxy strips Origin but forwards Fetch Metadata if supplied.
+bool foreignPost() {
+  String origin = server.header("Origin");
+  if (server.header("Sec-Fetch-Site") != "cross-site" &&
+      (!origin.length() || origin.equalsIgnoreCase(String("http://") + server.hostHeader()))) return false;
+  server.send(403, "text/plain", "Fremde Webseite");
+  return true;
 }
 
 bool validSettings() {
@@ -439,14 +441,14 @@ bool validSettings() {
 }
 
 void setupWeb() {
-  const char* headers[] = {"X-Autopilot-Key"};
-  server.collectHeaders(headers, 1);
-  server.on("/", HTTP_GET, []() { server.send_P(200, "text/html; charset=utf-8", INDEX_HTML); });
+  const char* headers[] = {"Origin", "Sec-Fetch-Site"};
+  server.collectHeaders(headers, 2);
+  server.on("/", HTTP_GET, []() { server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html; charset=utf-8", INDEX_HTML); });
   server.on("/api/status", HTTP_GET, []() { server.send(200, "application/json", statusJson()); });
 
   server.on("/api/cmd", HTTP_POST, []() {
     String k = server.arg("c"); float v = server.arg("v").toFloat();
-    if (k != "standby" && !authorized()) return;
+    if (k != "standby" && foreignPost()) return;
     if (k == "engage") {
       doEngage();
       if (apState != AP_AUTO) { server.send(409, "text/plain", alarmText); return; }
@@ -465,7 +467,6 @@ void setupWeb() {
   });
 
   server.on("/api/config", HTTP_GET, []() {
-    if (!authorized()) return;
     JsonDocument d; JsonArray a = d.to<JsonArray>();
     for (size_t i = 0; i < NFIELDS; i++) {
       JsonObject o = a.add<JsonObject>();
@@ -476,7 +477,7 @@ void setupWeb() {
     String s; serializeJson(d, s); server.send(200, "application/json", s);
   });
   server.on("/api/config", HTTP_POST, []() {
-    if (!authorized()) return;
+    if (foreignPost()) return;
     if (apState != AP_STANDBY || jogDir || restartAt || (stepper && stepper->isRunning())) { server.send(409, "text/plain", "Standby erforderlich"); return; }
     Config previous = cfg;
     int n = 0;
@@ -504,6 +505,10 @@ void setupWeb() {
       server.send(400, "text/plain", "Messwerte, Soll-Ruder bis 10°, Anschläge bis 30°, Mindestfrequenz und Reserve prüfen");
       return;
     }
+    // Never forward existing credentials to a newly configured destination.
+    if ((previous.skHost != cfg.skHost || previous.skPort != cfg.skPort) &&
+        !server.arg("sktoken").length()) cfg.skToken = "";
+    if (previous.ssid != cfg.ssid && !server.arg("pass").length()) cfg.pass = "";
     if (previous.invRud != cfg.invRud || previous.invRot != cfg.invRot) sRud.t = sRot.t = 0;
     if (!saveConfig()) {
       cfg = previous; cfg.omcChecked = false;
@@ -513,7 +518,7 @@ void setupWeb() {
     server.send(200, "text/plain", "OK");
   });
   server.on("/api/reboot", HTTP_POST, []() {
-    if (!authorized()) return;
+    if (foreignPost()) return;
     if (apState != AP_STANDBY || jogDir) { server.send(409, "text/plain", "Standby erforderlich"); return; }
     restartAt = millis() + 500; server.send(200, "text/plain", "OK"); });
   server.begin();
@@ -522,7 +527,7 @@ void setupWeb() {
 // ------------------------------------ Setup ---------------------------------
 void setupWifi() {
   WiFi.mode(WIFI_STA);
-  initKeys();
+  initSetupWifiKey();
   WiFi.setHostname(cfg.host.c_str());
   WiFi.setAutoReconnect(true);
   WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
@@ -577,7 +582,7 @@ void loop() {
     char ch = Serial.read();
     if (ch == '\n' || ch == '\r') {
       if (serialLine == "keys" && apState == AP_STANDBY && !jogDir)
-        Serial.printf("Bediencode: %s\nSetup-WLAN: %s\n", accessKey.c_str(), setupKey.c_str());
+        Serial.printf("Setup-WLAN: %s\n", setupKey.c_str());
       serialLine = "";
     } else if (serialLine.length() < 8) serialLine += ch;
   }
