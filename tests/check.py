@@ -59,32 +59,59 @@ void sensors(float speed){
   sSog={speed,clockMs}; sRud={0,clockMs}; sHdg={359,clockMs}; sRot={0,clockMs};
 }
 int main(){
+  loadConfig();
+  assert(cfg.rudLim==10 && cfg.stepsDeg==62 && cfg.portEnd==30 && cfg.stbdEnd==30);
+  assert(!measured() && !canMove(1) && !canMove(-1));
+  cfg.omcChecked=true; assert(!validSettings()); cfg.omcChecked=false;
+  cfg.lashDeg=.4f; cfg.delayMs=150;
+  assert(validSettings() && !measured());
+  sensors(10.5); doEngage(); assert(apState==AP_STANDBY);
+  cfg.omcChecked=true;
+  assert(validSettings() && measured() && limitHz()==310);
+  assert(cmdPort()==10 && cmdStbd()==10 && safePort()<27 && safeStbd()<27);
+  cfg.rudLim=10.01f; assert(!validSettings()); cfg.rudLim=10;
+  cfg.rudRate=1.5f; cfg.delayMs=0; cfg.staleMs=100;
+  assert(validSettings() && travelReserve()==3 && safePort()==27 && safeStbd()==27);
+  assert(safePort()*cfg.stepsDeg==1674 && cfg.stbdEnd*cfg.stepsDeg==1860);
+  for(int dir:{-1,1}){
+    sensors(10.5); doEngage(); sRot.v=-dir*50; controlStep(clockMs,.05f);
+    assert(rudCmd==dir*10 && direction==dir);
+    sRud.v=27*dir; controlStep(clockMs,.05f);
+    assert(apState==AP_STANDBY && !direction && !canMove(dir) && canMove(-dir));
+  }
+  cfg=Config{};
+  memory["profileOK"]=true; memory["rudlim"]=30.f;
+  memory["portend"]=35.f; memory["stbdend"]=28.f; memory["stepsdeg"]=123.f;
   memory["kp"]=1.2f; loadConfig();
+  assert(cfg.rudLim==10 && cfg.portEnd==30 && cfg.stbdEnd==28 && cfg.stepsDeg==123);
+  assert(!cfg.omcChecked);
+  memory["rudlim"]=7.f; loadConfig(); assert(cfg.rudLim==7); cfg.rudLim=10;
+  puts("OMC profile, migration and both 10/27 degree limits passed");
   assert(validSettings() && cfg.kp==1.2f && !measured());
   cfg.kp=1;
   sensors(10); doEngage(); assert(apState==AP_STANDBY);
   jogDir=1; jogUntil=clockMs+400; controlStep(clockMs,.05f);
   assert(!direction && !jogDir);
-  cfg.stepsDeg=80.36f; cfg.portEnd=29; cfg.stbdEnd=35;
-  assert(!measured()); cfg.lashDeg=.4f; cfg.delayMs=150;
+  cfg.stepsDeg=80.36f; cfg.portEnd=29; cfg.stbdEnd=30;
+  assert(!measured()); cfg.lashDeg=.4f; cfg.delayMs=150; cfg.omcChecked=true;
   assert(validSettings() && measured() && limitHz()==401);
   cfg.rudRate=4.5f;
   assert(saveConfig());
   cfg=Config{};loadConfig();
-  assert(cfg.stepsDeg==80.36f && cfg.rudRate==4.5f && cfg.delayMs==150 && cfg.lashDeg==.4f);
-  assert(cfg.portEnd==29 && cfg.stbdEnd==35);
+  assert(measured() && cfg.stepsDeg==80.36f && cfg.rudRate==4.5f && cfg.delayMs==150 && cfg.lashDeg==.4f);
+  assert(cfg.portEnd==29 && cfg.stbdEnd==30);
   brokenKey="stbdend"; assert(!saveConfig());
   cfg=Config{};loadConfig();assert(!measured()); brokenKey.clear();
-  cfg.stepsDeg=80.36f;cfg.rudRate=5;assert(saveConfig());
+  cfg.stepsDeg=80.36f;cfg.rudRate=5;cfg.omcChecked=true;assert(saveConfig());
   puts("Profile persistence checks passed");
   assert(effectiveRate()<=5 && travelReserve()>8 && travelReserve()<9);
-  assert(cmdPort()<21 && cmdStbd()<27 && cmdStbd()>26);
+  assert(safePort()<21 && safeStbd()<22 && safeStbd()>21 && cmdPort()==10 && cmdStbd()==10);
   float oldReserve=travelReserve();
   cfg.delayMs=500; assert(travelReserve()>oldReserve); cfg.delayMs=150;
   cfg.stepsDeg=1600; assert(limitHz()==4000 && effectiveRate()==2.5f);
   cfg.stepsDeg=1; assert(!validSettings()); cfg.stepsDeg=80.36f;
   cfg.portEnd=5; assert(!validSettings()); cfg.portEnd=29;
-  cfg.stbdEnd=41; assert(!validSettings()); cfg.stbdEnd=35;
+  cfg.stbdEnd=30.01f; assert(!validSettings()); cfg.stbdEnd=30;
   cfg.delayMs=-2; assert(!validSettings()); cfg.delayMs=150;
   cfg.lashDeg=-.5f; assert(!validSettings()); cfg.lashDeg=.4f;
   cfg.rudRate=NAN; assert(!validSettings()); cfg.rudRate=5;
@@ -130,8 +157,8 @@ js = section("// Passive Messfahrt", "let key=") + r"""
 const assert=require('node:assert/strict');
 const dom={}, $=id=>dom[id]??={}, au=true, w180=x=>(x+540)%360-180;
 const s={target:0,heading:359,ms:1000,rotSensor:true,rot:0,sog:10,rudder:0,
-         kp:1,kd:1,db:1,tau:.5,lim:30,rudderCmd:0,calibrated:true,rate:5,portLim:24,stbdLim:25,
-         stepsDeg:640,rudRate:5,limitHz:3200,delayMs:0,lashDeg:0,portEnd:34,stbdEnd:35,reserve:10};
+         kp:1,kd:1,db:1,tau:.5,lim:10,rudderCmd:0,calibrated:true,rate:5,portLim:9,stbdLim:10,
+         stepsDeg:640,rudRate:5,limitHz:3200,delayMs:0,lashDeg:0,portEnd:19,stbdEnd:30,reserve:10};
 recording=true;
 for(let i=0;i<=300;i++){s.ms+=400;sample(s)}
 assert(!recording && rows.length===301 && rows[0].error===1);
@@ -145,8 +172,8 @@ assert.match(analyse(rows),/Keine robuste/);
 for(const r of rows)r.kp=.3;
 assert.match(analyse(rows),/Simulation: Kp/);
 assert.equal(rows[0].stepsDeg,640);
-rows[0].cmd=-24;assert.match(analyse(rows),/Ruderlimit/);rows[0].cmd=0;
-rows[0].rudder=25;assert.match(analyse(rows),/Ruderlimit/);rows[0].rudder=1;
+rows[0].cmd=-9;assert.match(analyse(rows),/Ruderlimit/);rows[0].cmd=0;
+rows[0].rudder=10;assert.match(analyse(rows),/Ruderlimit/);rows[0].rudder=1;
 for(const r of rows){r.delayMs=150;r.lashDeg=.4;r.rate=3}
 assert.match(analyse(rows),/Simulation|Keine robuste/);
 for(const r of rows.slice(215))r.rot=0;

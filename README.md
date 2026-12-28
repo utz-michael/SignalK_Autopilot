@@ -4,6 +4,20 @@ Kurs-Autopilot für ein Motorboot: Ein **ESP32-C3 Mini** treibt über einen Schr
 
 > **Status: experimentell.** Die Software ersetzt keine Wache und kein Handsteuern. Bitte zuerst am Liegeplatz testen (siehe [Inbetriebnahme](#inbetriebnahme)).
 
+## OMC Cobra – Messfahrt bei 9–12 km/h
+
+Dieses Profil verwendet **vorläufig ±30°** für den OMC Cobra von 1989 (5,8 l). Das sind 60° Gesamtweg. Die tatsächlichen Anschläge und die angenommenen 62 STEP-Impulse pro Grad müssen am Einbau geprüft werden. Der Winkel ist kein bestätigter Herstellerwert.
+
+| Größe | Je Seite ab Mitte | Rechnerisch bei 62 STEP/° |
+|---|---:|---:|
+| Angenommener mechanischer Anschlag | 30° | 1.860 Impulse |
+| Äußerste Softwaregrenze bei 3° Reserve | 27° | 1.674 Impulse |
+| Maximaler Sollwinkel in AUTO | 10° | 620 Impulse |
+
+Die Regelung wertet den Ruderwinkelsensor aus. Die Impulszahlen dienen zur Umrechnung. Die Firmware zählt damit keine absolute Ruderposition. Bei 5°/s ergeben sich rechnerisch 310 Hz, sofern die konfigurierte Motorgrenze das zulässt. Die tatsächliche Abschaltgrenze kann näher an der Mitte liegen, etwa durch eine größere Bremsreserve. Der Rudertest fährt bei der Standardkonfiguration höchstens bis zur Befehlsgrenze von 15° nach außen. Mechanischer Nachlauf ist möglich.
+
+**Nach dem Update** im Standby unter ⚙ die [Mechanik prüfen](#mechanik-eintragen). AUTO und Rudertest bleiben bis zur Bestätigung gesperrt.
+
 ## Inhalt
 
 - [Überblick](#überblick)
@@ -66,7 +80,7 @@ SignalK_Autopilot/
 | Antrieb | Motorboot als Vollgleiter mit Z-Antrieb, Autopilot nur in Verdrängerfahrt bei 9–12 km/h |
 | GPS | Garmin 24xd (NMEA 2000) |
 | Kompass | Maretron SSC300 (NMEA 2000): Magnetkurs, Nick, Roll, ROT |
-| Ruderwinkel | −40° bis +40°, als `steering.rudderAngle` in Signal K |
+| Ruderwinkel | vorläufig −30° bis +30°, als `steering.rudderAngle` in Signal K |
 
 **Pinbelegung (anpassbar über die Defines am Anfang des Sketches):**
 
@@ -242,7 +256,7 @@ Alle Werte lassen sich auf der Webseite unter ⚙ ändern und werden im Flash de
 | Kd | 1.0 | Grad Ruder pro (Grad/s) Drehrate |
 | Totband Kurs | 1.0° | Kursfehler darunter wird ignoriert |
 | Tiefpass Kursfehler | 0.5 s | Glättung des Kursfehlers |
-| Max. Soll-Ruder | 30° | Begrenzung des Soll-Ruderwinkels |
+| Max. Soll-Ruder | 10° | Begrenzung in AUTO je Richtung, nur kleiner einstellbar |
 | Totband Ruder | 1.0° | Motor steht, wenn Ruderfehler darunter liegt |
 | Motor-Hz pro Grad Ruderfehler (`kv`) | 100 | Verstärkung der inneren Schleife |
 | Motor min. / max. Hz | 80 / 4000 | Drehzahlgrenzen |
@@ -256,23 +270,25 @@ Alle Werte lassen sich auf der Webseite unter ⚙ ändern und werden im Flash de
 
 ### Mechanik eintragen
 
-**Nach dem Update bleiben AUTO und Jog gesperrt**, bis alle Messwerte vorliegen. Vorhandene Regler- und Netzwerkeinstellungen bleiben erhalten. Im Standby unter ⚙ die Werte eintragen, speichern und die angezeigten Grenzen kontrollieren. Die Firmware fährt zur Kalibrierung keine Anschläge an. Messwerte extern am Prüfstand ermitteln. Die Zahlen in `Berechnung.xlsx` sind keine bestätigte Kalibrierung für den montierten Antrieb.
+**Nach dem Update bleiben AUTO und Jog gesperrt**, bis alle Messwerte vorliegen und **Mechanik am Antrieb geprüft** aktiviert ist. Beim Laden deckelt die Firmware ältere Sollgrenzen auf 10° und Anschläge auf 30° pro Seite. Kleinere Werte und eingetragene Schrittzahlen bleiben erhalten. Bei einem früheren Profil ohne Bestätigung, einem gekürzten Anschlag oder einer unterbrochenen Speicherung ist eine erneute Prüfung erforderlich. Im Standby unter ⚙ die Werte eintragen, speichern und die angezeigten Grenzen kontrollieren. Die Firmware fährt zur Kalibrierung keine Anschläge an. Messwerte extern am Prüfstand ermitteln. Die Zahlen in `Berechnung.xlsx` sind keine bestätigte Kalibrierung für den montierten Antrieb.
 
 | Eingabe und API-Schlüssel | Einheit | Erstwert und Bedeutung |
 |---|---|---|
-| STEP-Impulse pro Grad Ruder `stepsdeg` | Impulse/° | 0 = unbekannt. Tatsächliche Impulszahl inklusive TB6600-Mikroschritten durch den gemessenen Winkelweg teilen. Nach Änderungen an Übersetzung oder Treiber erneut messen. |
+| STEP-Impulse pro Grad Ruder `stepsdeg` | Impulse/° | Vorgabe 62, 0 = unbekannt. Tatsächliche Impulszahl inklusive TB6600-Mikroschritten durch den gemessenen Winkelweg teilen. Nach Änderungen an Übersetzung oder Treiber erneut messen. |
 | Max. Rudergeschwindigkeit `rudrate` | °/s | 5 als Vorgabe. Zulässig sind Werte über 0 bis 40. |
-| Anschläge `portend`, `stbdend` | ° | Jeweils 0 = unbekannt. Beide Abstände von der kalibrierten Mitte **positiv** eintragen, höchstens 40° pro Seite. |
+| Anschläge `portend`, `stbdend` | ° | Vorgabe je 30, 0 = unbekannt. Beide Abstände von der kalibrierten Mitte **positiv** eintragen, höchstens 30° pro Seite. |
 | Umkehrspiel `lashdeg` | ° am Ruder | −1 = unbekannt. Leerweg bei Richtungswechsel in STEP-Impulsen geteilt durch `stepsdeg`. Nur im Modell, keine zusätzlichen Motorimpulse. |
 | Gemessene Verzögerung `delayms` | ms | −1 = unbekannt. Zeit vom Stellbefehl bis zur erkennbaren Winkeländerung im Signal-K-Empfang ohne Richtungswechsel, ganzzahlig bis 3000 ms. |
+
+**Mechanik am Antrieb geprüft** (`omccheck`) erst nach Abgleich der Werte mit dem Antrieb aktivieren und speichern. Die Oberfläche entfernt das Häkchen bei Änderungen an Schrittzahl, Anschlägen, Spiel oder Verzögerung.
 
 Null für Spiel oder Verzögerung bedeutet ausdrücklich ein Messergebnis. Bei unterschiedlichen Werten in beiden Richtungen für die Frequenzbegrenzung die kleinere Impulszahl pro Grad und für die Verzögerung die längere Zeit berücksichtigen. Werte nach dem Neustart kontrollieren. Ein unterbrochener Speichervorgang sperrt bei unvollständigem Profil die Bewegung.
 
 **Berechnete Grenzen**
 
 - AUTO und Jog verwenden höchstens `floor(min(maxhz, stepsdeg × rudrate))` Hz. Liegt diese Grenze unter `minhz`, wird die vollständige Konfiguration abgewiesen. Die reale Stellrate unter Last am Prüfstand nachmessen.
-- Pro Seite zieht die Firmware vom Anschlag eine geschätzte Reserve ab. Sie umfasst 1° Zuschlag, den Weg während Messverzögerung, Sensor-Timeout und 250 ms Schleifenverzögerung sowie den rechnerischen Bremsweg bei maximaler Schrittfrequenz. Der verbleibende Weg muss größer als das Ruder-Totband sein. Zusätzlich begrenzt `rudlim` die Sollwerte und `rudlim + 5°` den Jog nach außen.
-- AUTO geht an der berechneten Sicherheitsgrenze auf Standby. Jog darf dort nur zurück zur Mitte fahren. Außerhalb der angegebenen mechanischen Anschläge bleibt Jog gesperrt. Vor einem erneuten Rudertest die Ursache eines Alarms klären und ihn im Standby quittieren.
+- Pro Seite zieht die Firmware vom Anschlag eine geschätzte Reserve ab. Es gilt der größere Wert aus 3° Mindestreserve und der dynamischen Reserve. Letztere umfasst 1° Zuschlag, den Weg während Messverzögerung, Sensor-Timeout und 250 ms Schleifenverzögerung sowie den rechnerischen Bremsweg bei maximaler Schrittfrequenz. Der verbleibende Weg muss größer als das Ruder-Totband sein. Zusätzlich begrenzt `rudlim` die Sollwerte und `rudlim + 5°` den Jog nach außen.
+- AUTO geht an der berechneten Sicherheitsgrenze auf Standby. Der Status zeigt die Abschaltwinkel je Seite als `safePort` und `safeStbd`. Jog darf dort nur zurück zur Mitte fahren. Außerhalb der angegebenen mechanischen Anschläge bleibt Jog gesperrt. Vor einem erneuten Rudertest die Ursache eines Alarms klären und ihn im Standby quittieren.
 - Bei ununterbrochenem Stellbefehl prüft die Firmware den Fortschritt in der angeforderten Richtung. Nach jeweils 0,5° Fortschritt setzt sie die Referenz neu. Gegenbewegung ab 0,5° oder fehlender Fortschritt über 3 s löst Standby aus. Nachlauf beim Richtungswechsel und Sensorauschen können Fehlalarme auslösen.
 - `/api/status` und Messfahrt-CSV enthalten die Mechanikwerte, `limitHz`, die rechnerische Rate `rate`, die Reserve `reserve` und die positiven Sollgrenzen `portLim` und `stbdLim`.
 

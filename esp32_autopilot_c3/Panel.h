@@ -225,8 +225,8 @@ function toggleAuto(){
 function render(s){
  au=s.state=='auto';
  const info=s.calibrated
-    ? 'Grenzen: '+s.limitHz+' Hz · '+s.rate.toFixed(2)+'°/s · Sollbereich −'+s.portLim.toFixed(1)+'° bis +'+s.stbdLim.toFixed(1)+'° · Reserve '+s.reserve.toFixed(1)+'°'
-    : 'Mechanik unvollständig · AUTO und Rudertest gesperrt';
+    ? 'Grenzen: '+s.limitHz+' Hz · '+s.rate.toFixed(2)+'°/s · Sollbereich −'+s.portLim.toFixed(1)+'° bis +'+s.stbdLim.toFixed(1)+'° · Abschaltung −'+s.safePort.toFixed(1)+'° / +'+s.safeStbd.toFixed(1)+'° · Reserve '+s.reserve.toFixed(1)+'°'
+    : 'Mechanik prüfen und bestätigen · AUTO und Rudertest gesperrt';
  $('mechanics').textContent=info+(s.alarm?' · '+s.alarm:'');
  $('jm').disabled=$('jp').disabled=!!s.alarm || !s.calibrated || !s.sk || s.rudder===null;
  if(au && !$('cfg').hidden && $('unlock').open)$('unlock').close();
@@ -240,7 +240,7 @@ function render(s){
  if(s.heading!==null){if(cont===null){cont=s.heading;disp=cont}else cont+=w180(s.heading-cont);$('hd').textContent=pad(s.heading)+'\u00b0'}else $('hd').textContent='---';
  $('tg').setAttribute('transform','rotate('+s.target+')');$('tg').style.display=au?'':'none';
  $('tv').textContent=au?'SOLL '+pad(s.target)+'\u00b0':'';
- const cl=x=>Math.max(-40,Math.min(40,x))*3.5;
+ const cl=x=>Math.max(-30,Math.min(30,x))*140/30;
  if(s.rudder!==null){$('rn').setAttribute('transform','translate('+cl(s.rudder)+',0)');$('rv').textContent=(s.rudder>=0?'S ':'P ')+Math.abs(s.rudder).toFixed(1)+'\u00b0'}else $('rv').textContent='-';
  $('rc').style.display=au?'':'none';$('rc').setAttribute('transform','translate('+cl(s.rudderCmd)+',0)');
  $('sg').textContent=s.sog===null?'-':s.sog.toFixed(1);$('rt').textContent=s.rot===null?'-':s.rot.toFixed(1);
@@ -266,13 +266,16 @@ async function load(){const a=await (await api('/api/config')).json(),f=$('f');f
  for(const x of a){
    if(x.key==='stepsdeg'){
      const help=document.createElement('p');help.className='st';
-     help.textContent='Mechanik · Beide Anschläge positiv ab Mitte (max. 40°). STEP inklusive Mikroschritten. 0 bei Anschlag oder Impulszahl und −1 bei Spiel oder Verzögerung bedeuten unbekannt. Nur Messwerte eintragen.';
+     help.textContent='OMC Cobra · 30° je Seite und 62 STEP/° sind Annahmen. Beide Anschläge positiv ab Mitte eintragen (max. 30°). Mikroschritte berücksichtigen. Spiel und Verzögerung messen (−1 = unbekannt). Erst nach Prüfung bestätigen.';
      f.appendChild(help)
    }
    const l=document.createElement('label');l.textContent=x.label;const i=document.createElement('input');i.name=x.key;
  if(x.type=='b'){i.type='checkbox';i.checked=x.value=='1'}else{i.type=x.secret?'password':'text';i.value=x.value;
    if(x.type==='f'||x.type==='i'){i.inputMode='decimal';i.oninput=()=>{i.value=i.value.replace(',','.')}}
    if(x.secret)i.placeholder='(unver\u00e4ndert)'}
+ if(['stepsdeg','portend','stbdend','lashdeg','delayms'].includes(x.key)){
+   i.addEventListener('input',()=>{f.querySelector('[name=omccheck]').checked=false})
+ }
  l.appendChild(i);f.appendChild(l)}}
 async function save(){const p=new URLSearchParams(),sent={};
  for(const i of document.querySelectorAll('#f input')){const v=i.type=='checkbox'?(i.checked?'1':'0'):i.value;p.append(i.name,v);if(i.type!='password')sent[i.name]=v}

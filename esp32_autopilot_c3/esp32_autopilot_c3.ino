@@ -32,6 +32,10 @@
 #define CONTROL_PERIOD_MS 50  // 20 Hz
 
 // ------------------------------- Konfiguration ------------------------------
+// OMC Cobra trial profile. Positive distances from neutral, in degrees.
+constexpr float MAX_END_DEG = 30.0f;
+constexpr float MIN_RESERVE_DEG = 3.0f;
+constexpr float MAX_AUTO_DEG = 10.0f;
 struct Config {
   String ssid = DEFAULT_SSID, pass = DEFAULT_PASS, host = "esp-autopilot";
   String skHost = "10.10.1.42"; int skPort = 3000; String skToken = "";
@@ -39,12 +43,13 @@ struct Config {
   float kd = 1.0f;        // Grad Ruder pro (Grad/s) Drehrate
   float hdgDb = 1.0f;     // Totband Kursfehler [Grad]
   float hdgTau = 0.5f;    // Tiefpass Kursfehler [s]
-  float rudLim = 30.0f;   // max. Soll-Ruderwinkel [Grad]
+  float rudLim = MAX_AUTO_DEG;   // max. Soll-Ruderwinkel [Grad]
   float rudDb = 1.0f;     // Totband Ruder [Grad]
   float kv = 100.0f;      // Motor-Hz pro Grad Ruderfehler
   float minHz = 80.0f, maxHz = 4000.0f, accel = 6000.0f, jogHz = 800.0f;
   // Positive angular distances from neutral. Unknown measurements inhibit all motion.
-  float stepsDeg = 0, rudRate = 5, portEnd = 0, stbdEnd = 0;
+  float stepsDeg = 62, rudRate = 5, portEnd = MAX_END_DEG, stbdEnd = MAX_END_DEG;
+  bool omcChecked = false;  // Nominal values alone never authorize motion.
   float lashDeg = -1;
   int delayMs = -1;
   float maxKmh = 12.0f;   // darueber: Standby
@@ -86,7 +91,7 @@ Field fields[] = {
   {"kd",     "Kd [Grad Ruder / (Grad/s)]",        'f', &cfg.kd,      false},
   {"hdgdb",  "Totband Kurs [Grad]",               'f', &cfg.hdgDb,   false},
   {"hdgtau", "Tiefpass Kursfehler [s]",           'f', &cfg.hdgTau,  false},
-  {"rudlim", "Max. Soll-Ruder [Grad]",            'f', &cfg.rudLim,  false},
+  {"rudlim", "Max. Soll-Ruder [bis 10°]",            'f', &cfg.rudLim,  false},
   {"ruddb",  "Totband Ruder [Grad]",              'f', &cfg.rudDb,   false},
   {"kv",     "Motor-Hz pro Grad Ruderfehler",     'f', &cfg.kv,      false},
   {"minhz",  "Motor min. Hz",                     'f', &cfg.minHz,   false},
@@ -99,6 +104,7 @@ Field fields[] = {
   {"stbdend", "Anschlag Steuerbord [° ab Mitte]", 'f', &cfg.stbdEnd, false},
   {"lashdeg", "Umkehrspiel am Ruder [°]",         'f', &cfg.lashDeg, false},
   {"delayms", "Gemessene Verzögerung [ms]",       'i', &cfg.delayMs, false},
+  {"omccheck", "Mechanik am Antrieb geprüft",     'b', &cfg.omcChecked, false},
   {"maxkmh", "Obergrenze AUTO [9–12 km/h]",       'f', &cfg.maxKmh,  false},
   {"stale",  "Sensor-Timeout [ms]",               'i', &cfg.staleMs, false},
   {"maxerr", "Max. Kursabweichung [Grad]",        'f', &cfg.maxErr,  false},
@@ -121,8 +127,13 @@ void loadConfig() {
       case 'b': *(bool*)f.ptr = p.getBool(f.key); break;
     }
   }
-  // Older versions have no calibration. Ignore a partially saved profile.
-  if (!p.getBool("profileOK", false)) cfg.stepsDeg = 0;
+  // Preserve tighter settings. A new or interrupted profile needs verification.
+  if (!p.getBool("profileOK", false) || !p.isKey("stepsdeg") || !p.isKey("portend") ||
+      !p.isKey("stbdend") || !p.isKey("omccheck")) cfg.omcChecked = false;
+  for (float* end : {&cfg.portEnd, &cfg.stbdEnd}) {
+    if (*end > MAX_END_DEG) { *end = MAX_END_DEG; cfg.omcChecked = false; }
+  }
+  if (cfg.rudLim > MAX_AUTO_DEG) cfg.rudLim = MAX_AUTO_DEG;
   p.end();
 }
 bool saveConfig() {
@@ -174,7 +185,7 @@ float effectiveRate() {
   return cfg.stepsDeg > 0 ? limitHz() / cfg.stepsDeg : 0;
 }
 bool measured() {
-  return cfg.stepsDeg > 0 && cfg.portEnd > 0 && cfg.stbdEnd > 0 &&
+  return cfg.omcChecked && cfg.stepsDeg > 0 && cfg.portEnd > 0 && cfg.stbdEnd > 0 &&
          cfg.lashDeg >= 0 && cfg.delayMs >= 0;
 }
 // Estimate travel during feedback loss, loop delay and linear deceleration.
@@ -182,10 +193,11 @@ bool measured() {
 float travelReserve() {
   if (!measured() || cfg.accel < 1) return 0;
   float seconds = (float(cfg.delayMs) + cfg.staleMs + 250) * .001f;
-  return 1.0f + effectiveRate() * (seconds + limitHz() / (2 * floorf(cfg.accel)));
+  float dynamicDeg = 1.0f + effectiveRate() * (seconds + limitHz() / (2 * floorf(cfg.accel)));
+  return max(MIN_RESERVE_DEG, dynamicDeg);
 }
-float safePort() { return max(0.0f, cfg.portEnd - travelReserve()); }
-float safeStbd() { return max(0.0f, cfg.stbdEnd - travelReserve()); }
+float safePort() { return measured() ? max(0.0f, cfg.portEnd - travelReserve()) : 0; }
+float safeStbd() { return measured() ? max(0.0f, cfg.stbdEnd - travelReserve()) : 0; }
 float cmdPort() { return min(cfg.rudLim, safePort()); }
 float cmdStbd() { return min(cfg.rudLim, safeStbd()); }
 bool beyondEnd() { return sRud.v < -cfg.portEnd || sRud.v > cfg.stbdEnd; }
@@ -220,7 +232,7 @@ void goStandby(const char* alarm) {
 
 const char* autoBlock() {
   if (!stepper || restartAt || jogDir) return "Antrieb nicht bereit";
-  if (!measured()) return "Mechanik unter Einstellungen eintragen";
+  if (!measured()) return "Mechanik messen und in Einstellungen bestaetigen";
   if (!skConnected || !fresh(sHdg, cfg.staleMs) || !fresh(sRud, cfg.staleMs))
     return "Signal K / Kurs / Ruder fehlen";
   if (beyondEnd() || sRud.v <= -safePort() || sRud.v >= safeStbd())
@@ -320,6 +332,7 @@ String statusJson() {
   d["limitHz"] = limitHz(); d["rate"] = effectiveRate();
   d["portLim"] = cmdPort(); d["stbdLim"] = cmdStbd();
   d["reserve"] = travelReserve();
+  d["safePort"] = safePort(); d["safeStbd"] = safeStbd();
   d["rot"] = fresh(sRot, 500) ? sRot.v : rotUsed;
   d["sog"] = fresh(sSog, 3000) ? sSog.v : NAN;
   d["sk"] = skConnected;
@@ -409,15 +422,16 @@ bool authorized() {
 
 bool validSettings() {
   if (!(cfg.stepsDeg >= 0 && cfg.stepsDeg <= 100000 && cfg.rudRate > 0 && cfg.rudRate <= 40 &&
-        cfg.portEnd >= 0 && cfg.portEnd <= 40 && cfg.stbdEnd >= 0 && cfg.stbdEnd <= 40 &&
-        (cfg.lashDeg == -1 || (cfg.lashDeg >= 0 && cfg.lashDeg <= 40)) &&
+        cfg.portEnd >= 0 && cfg.portEnd <= MAX_END_DEG && cfg.stbdEnd >= 0 && cfg.stbdEnd <= MAX_END_DEG &&
+        (cfg.lashDeg == -1 || (cfg.lashDeg >= 0 && cfg.lashDeg <= MAX_END_DEG)) &&
         cfg.delayMs >= -1 && cfg.delayMs <= 3000)) return false;
+  if (cfg.omcChecked && !measured()) return false;
   if (measured() && (limitHz() < cfg.minHz || cmdPort() <= cfg.rudDb || cmdStbd() <= cfg.rudDb ||
                      cfg.lashDeg >= min(cfg.portEnd, cfg.stbdEnd))) return false;
   return cfg.maxKmh >= 9 && cfg.maxKmh <= 12 && cfg.staleMs >= 100 && cfg.staleMs <= 3000 &&
     cfg.kp > 0 && cfg.kp <= 20 && cfg.kd >= 0 && cfg.kd <= 50 &&
     cfg.hdgDb >= 0 && cfg.hdgDb <= 15 && cfg.hdgTau >= 0 && cfg.hdgTau <= 10 &&
-    cfg.rudLim > 0 && cfg.rudLim <= 35 && cfg.rudDb >= 0 && cfg.rudDb < cfg.rudLim &&
+    cfg.rudLim > 0 && cfg.rudLim <= MAX_AUTO_DEG && cfg.rudDb >= 0 && cfg.rudDb < cfg.rudLim &&
     cfg.minHz >= 1 && cfg.minHz <= cfg.maxHz && cfg.maxHz <= 50000 &&
     cfg.jogHz >= 1 && cfg.jogHz <= cfg.maxHz && cfg.kv > 0 && cfg.kv <= 10000 &&
     cfg.accel >= 1 && cfg.accel <= 1000000 && cfg.maxErr > 0 && cfg.maxErr <= 180 &&
@@ -482,14 +496,17 @@ void setupWeb() {
       setField(fields[i], v);
     }
     if (n == 0) { server.send(400, "text/plain", "keine Daten empfangen"); return; }
+    if (!server.hasArg("omccheck") && (cfg.stepsDeg != previous.stepsDeg ||
+        cfg.portEnd != previous.portEnd || cfg.stbdEnd != previous.stbdEnd ||
+        cfg.lashDeg != previous.lashDeg || cfg.delayMs != previous.delayMs)) cfg.omcChecked = false;
     if (!validSettings()) {
       cfg = previous;
-      server.send(400, "text/plain", "Grenzwerte, Mindestfrequenz und Platz für Bremsreserve prüfen");
+      server.send(400, "text/plain", "Messwerte, Soll-Ruder bis 10°, Anschläge bis 30°, Mindestfrequenz und Reserve prüfen");
       return;
     }
     if (previous.invRud != cfg.invRud || previous.invRot != cfg.invRot) sRud.t = sRot.t = 0;
     if (!saveConfig()) {
-      cfg = previous; cfg.stepsDeg = 0;
+      cfg = previous; cfg.omcChecked = false;
       goStandby("Speicherfehler - Mechanik pruefen");
       server.send(500, "text/plain", alarmText); return;
     }
