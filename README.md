@@ -107,7 +107,7 @@ Vorzeichen-Konvention: Kurs steigt = Drehung nach Steuerbord, Ruderwinkel positi
    Der Kursfehler wird auf ±180° normiert, durch einen Tiefpass geglättet und mit einem Totband versehen, damit das Ruder nicht jedem Schlingern folgt. Der Soll-Ruderwinkel wird begrenzt.
 2. **Innere Schleife (Ruder):** Aus `Soll-Ruder − Ist-Ruder` ergibt sich die Motor-Drehzahl `Hz = kv · Ruderfehler` (mit Mindest- und Höchstdrehzahl, Totband und Beschleunigungsrampe).
 
-Weil die innere Schleife den echten Ruderwinkel zurückmeldet, spielen Schlupf am Reibrad und die Hydraulik zwischen Lenkrad und Ruder keine Rolle.
+Der Rudersensor misst die tatsächliche Stellung. Schlupf, Spiel und Verzögerungen beeinflussen trotzdem die Regelung. Vor AUTO und Jog ist die [Mechanik einzutragen](#mechanik-eintragen).
 
 Ein Druck auf **AUTO** hält den **aktuellen Kurs**. Der Zielkurs lässt sich danach in 1°- und 10°-Schritten verstellen.
 
@@ -119,7 +119,8 @@ Der Autopilot geht mit Alarmmeldung in **Standby** bei:
 |---|---|
 | Kurs- oder Ruderdaten älter als Timeout | 1000 ms |
 | SOG außerhalb des Fensters oder älter als 3 s | 9–12 km/h |
-| Ruderwinkel unplausibel | > 40° |
+| Ruder erreicht die berechnete Grenze in AUTO | je Seite gemessener Anschlag abzüglich Reserve |
+| Ruder bewegt sich bei gleichbleibendem Stellbefehl in Gegenrichtung | ab 0,5° gegenüber der Bewegungsreferenz |
 | Kursabweichung dauerhaft zu groß | > 60° länger als 10 s |
 | Motor läuft, Ruder bewegt sich nicht (Reibrad rutscht oder Blockade) | 3 s |
 
@@ -225,7 +226,7 @@ Die Weboberfläche ist an das Layout eines Autopilot-Bedienteils (Garmin GHC 20)
 3. **Abbrechen** beendet nur die Messung. **STANDBY** stoppt die Regelung. Eine unterbrochene Browser-Verbindung beendet die Aufzeichnung, der ESP kann weiter in AUTO bleiben. Beim Verlassen des Geschwindigkeitsbereichs schaltet der ESP auf Standby. Wiederaufnahme nur manuell.
 4. **CSV** vor dem Schließen sichern. Die Daten bleiben nur im Browser. Zeit ab Start und ESP-Zeit in ms, Winkel in Grad, ROT in °/s, SOG in km/h. Der Browser fragt etwa alle 400 ms ab. Lücken über einer Sekunde, Kurswechsel und fehlende Sensordaten brechen die Messung ab.
 5. Die Anzeige nennt den quadratischen Mittelwert des Kursfehlers (RMS). Ein vereinfachtes Giermodell schätzt die Wirkung des Ruders und die Dämpfung aus den ersten 65 % der Daten. Der Rest dient zur Gegenprobe. Bei zu wenig Bewegung oder schlechter Vorhersage entfällt der Vorschlag.
-6. Nur in der Simulation werden Kursabweichungen von ±5° und Stellzeiten von 0,5 und 1,5 s bei angenommenen 5°/s geprüft. Die Suche variiert Kp und Kd jeweils um maximal 10 %. Die gewichtete Summe aus quadriertem Kursfehler, Drehrate und Rudergeschwindigkeit muss für beide Stellzeiten um über 2 % sinken. Reibung, Spiel, Wellen und reale Antriebsverzögerungen können wesentlich abweichen. Ein Vorschlag ist keine Aussage über die Stabilität des realen Bootes. Keine automatische Übernahme, keine Änderung der bisherigen Kp/Kd-Startwerte.
+6. Die Simulation prüft ±5° Kursabweichung bei zwei angenommenen Stellzeitkonstanten (0,5 und 1,5 s). Sie begrenzt die Stellrate mit der berechneten Impulsfrequenz, verzögert den Befehl in 50-ms-Schritten und berücksichtigt bei Richtungswechseln den eingetragenen Leerweg. Bei Erreichen einer Sollgrenze durch Messwert oder Sollwert entfällt der Vorschlag. Die Suche variiert Kp und Kd jeweils um maximal 10 %. Die gewichtete Summe aus quadriertem Kursfehler, Drehrate und Rudergeschwindigkeit muss für beide Stellzeiten um über 2 % sinken. Reibung, Spiel, Wellen und reale Antriebsverzögerungen können wesentlich abweichen. Ein Vorschlag ist keine Aussage über die Stabilität des realen Bootes. Keine automatische Übernahme, keine Änderung der bisherigen Kp/Kd-Startwerte.
 
 ### Tests ohne Boot
 
@@ -253,11 +254,35 @@ Alle Werte lassen sich auf der Webseite unter ⚙ ändern und werden im Flash de
 | Motor-/Ruder-/ROT-Vorzeichen invertieren | aus | Anpassung an Einbaulage |
 | WLAN, Hostname, Signal-K-Host/Port/Token | – | Neustart nötig |
 
+### Mechanik eintragen
+
+**Nach dem Update bleiben AUTO und Jog gesperrt**, bis alle Messwerte vorliegen. Vorhandene Regler- und Netzwerkeinstellungen bleiben erhalten. Im Standby unter ⚙ die Werte eintragen, speichern und die angezeigten Grenzen kontrollieren. Die Firmware fährt zur Kalibrierung keine Anschläge an. Messwerte extern am Prüfstand ermitteln. Die Zahlen in `Berechnung.xlsx` sind keine bestätigte Kalibrierung für den montierten Antrieb.
+
+| Eingabe und API-Schlüssel | Einheit | Erstwert und Bedeutung |
+|---|---|---|
+| STEP-Impulse pro Grad Ruder `stepsdeg` | Impulse/° | 0 = unbekannt. Tatsächliche Impulszahl inklusive TB6600-Mikroschritten durch den gemessenen Winkelweg teilen. Nach Änderungen an Übersetzung oder Treiber erneut messen. |
+| Max. Rudergeschwindigkeit `rudrate` | °/s | 5 als Vorgabe. Zulässig sind Werte über 0 bis 40. |
+| Anschläge `portend`, `stbdend` | ° | Jeweils 0 = unbekannt. Beide Abstände von der kalibrierten Mitte **positiv** eintragen, höchstens 40° pro Seite. |
+| Umkehrspiel `lashdeg` | ° am Ruder | −1 = unbekannt. Leerweg bei Richtungswechsel in STEP-Impulsen geteilt durch `stepsdeg`. Nur im Modell, keine zusätzlichen Motorimpulse. |
+| Gemessene Verzögerung `delayms` | ms | −1 = unbekannt. Zeit vom Stellbefehl bis zur erkennbaren Winkeländerung im Signal-K-Empfang ohne Richtungswechsel, ganzzahlig bis 3000 ms. |
+
+Null für Spiel oder Verzögerung bedeutet ausdrücklich ein Messergebnis. Bei unterschiedlichen Werten in beiden Richtungen für die Frequenzbegrenzung die kleinere Impulszahl pro Grad und für die Verzögerung die längere Zeit berücksichtigen. Werte nach dem Neustart kontrollieren. Ein unterbrochener Speichervorgang sperrt bei unvollständigem Profil die Bewegung.
+
+**Berechnete Grenzen**
+
+- AUTO und Jog verwenden höchstens `floor(min(maxhz, stepsdeg × rudrate))` Hz. Liegt diese Grenze unter `minhz`, wird die vollständige Konfiguration abgewiesen. Die reale Stellrate unter Last am Prüfstand nachmessen.
+- Pro Seite zieht die Firmware vom Anschlag eine geschätzte Reserve ab. Sie umfasst 1° Zuschlag, den Weg während Messverzögerung, Sensor-Timeout und 250 ms Schleifenverzögerung sowie den rechnerischen Bremsweg bei maximaler Schrittfrequenz. Der verbleibende Weg muss größer als das Ruder-Totband sein. Zusätzlich begrenzt `rudlim` die Sollwerte und `rudlim + 5°` den Jog nach außen.
+- AUTO geht an der berechneten Sicherheitsgrenze auf Standby. Jog darf dort nur zurück zur Mitte fahren. Außerhalb der angegebenen mechanischen Anschläge bleibt Jog gesperrt. Vor einem erneuten Rudertest die Ursache eines Alarms klären und ihn im Standby quittieren.
+- Bei ununterbrochenem Stellbefehl prüft die Firmware den Fortschritt in der angeforderten Richtung. Nach jeweils 0,5° Fortschritt setzt sie die Referenz neu. Gegenbewegung ab 0,5° oder fehlender Fortschritt über 3 s löst Standby aus. Nachlauf beim Richtungswechsel und Sensorauschen können Fehlalarme auslösen.
+- `/api/status` und Messfahrt-CSV enthalten die Mechanikwerte, `limitHz`, die rechnerische Rate `rate`, die Reserve `reserve` und die positiven Sollgrenzen `portLim` und `stbdLim`.
+
+**Prüfstand zuerst.** Die Reserve ist eine Schätzung. Verdrahtung, Bewegungsrichtung, tatsächlichen Nachlauf, mechanische Ausrückung und unabhängigen Not-Aus bei ausgerücktem Antrieb prüfen. Bei blockiertem ESP oder falschen Sensorwerten kann die Software die Grenzen nicht garantieren.
+
 ## Inbetriebnahme
 
 Bitte in dieser Reihenfolge und zuerst am Liegeplatz:
 
-1. **Mechanik:** Reibrad ausrückbar montieren. Du musst jederzeit von Hand lenken können.
+1. **Mechanik:** Profil wie oben beschrieben ausfüllen und prüfen. Reibrad ausrückbar montieren. Du musst jederzeit von Hand lenken können.
 2. **Vorzeichen Motor/Ruder:** Im Standby mit dem Jog-Knopf **Steuerbord** muss der angezeigte Ruderwinkel **steigen**. Läuft das Ruder in die falsche Richtung, die Motor-Drehrichtung invertieren. Stimmt die Richtung, aber der Wert hat das falsche Vorzeichen, den Ruderwinkel invertieren.
 3. **Vorzeichen Kompass/ROT:** Boot nach Steuerbord drehen. Kurs und ROT müssen steigen bzw. positiv sein. Sonst die ROT invertieren.
 4. **Innere Schleife:** `kv`, `max. Hz` und Beschleunigung vorsichtig einstellen, z. B. `kv` 50 und `max. Hz` 1500. Pendelt das Ruder um den Sollwert, `kv` verkleinern. Die Verzögerung über WLAN und Signal K macht diese Schleife träge.
@@ -275,7 +300,7 @@ Die Webseite nutzt diese Endpunkte. Sie können auch für eigene Tests verwendet
 | POST | `/api/cmd?c=engage` | Autopilot einschalten (aktuellen Kurs halten) |
 | POST | `/api/cmd?c=standby` | Standby |
 | POST | `/api/cmd?c=adj&v=-10` | Zielkurs ändern (nur in AUTO, max. ±30°) |
-| POST | `/api/cmd?c=jog&v=1` | Ruder-Test, 400 ms, nur im Standby (`v` = ±1) |
+| POST | `/api/cmd?c=jog&v=1` | Ruder-Test, 400 ms, nur mit vollständigem Profil im Standby ohne Alarm (`v` = ±1) |
 | GET/POST | `/api/config` | Konfiguration lesen/schreiben |
 | POST | `/api/reboot` | Neustart |
 

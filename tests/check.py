@@ -18,21 +18,90 @@ cpp = r"""
 #include <algorithm>
 using namespace std;
 using String = string;
+#include <map>
+#include <variant>
+using Value=variant<string,float,int,bool>;
+map<string,Value> memory;
+string brokenKey;
+struct Preferences {
+  bool begin(const char*,bool){return true;}
+  void end(){}
+  bool isKey(string key){return memory.count(key);}
+  bool putBool(string k,bool v){memory[k]=v;return true;}
+  bool putFloat(string k,float v){if(k==brokenKey)return false;memory[k]=v;return true;}
+  bool putInt(string k,int v){memory[k]=v;return true;}
+  size_t putString(string k,string v){memory[k]=v;return v.size();}
+  bool getBool(string k,bool v=false){return isKey(k)?get<bool>(memory.at(k)):v;}
+  float getFloat(string k){return get<float>(memory.at(k));}
+  int getInt(string k){return get<int>(memory.at(k));}
+  string getString(string k){return get<string>(memory.at(k));}
+};
+
 uint32_t clockMs=10000;
 uint32_t millis(){ return clockMs; }
 void strlcpy(char* dst,const char* s,size_t n){snprintf(dst,n,"%s",s);}
 float constrain(float x,float low,float high){return min(high,max(low,x));}
-""" + section('#define DEFAULT_SSID','struct Field') + section('Sig sHdg','FastAccelStepperEngine engine') + """
-bool stepper=true;
+""" + section('#define DEFAULT_SSID','void setField') + section('Field fields[]','FastAccelStepperEngine engine') + """
 int direction=0;
-void drive(float,int dir){direction=dir;}
-""" + section('void goStandby','String statusJson') + section('bool validSettings()', 'void setupWeb()') + r"""
+uint32_t hz=0;
+struct FakeStepper {
+  bool isRunning(){return direction!=0;}
+  void stopMove(){direction=0;}
+  void setSpeedInHz(uint32_t speed){hz=speed;}
+  void setAcceleration(int32_t){}
+  void runForward(){direction=1;}
+  void runBackward(){direction=-1;}
+} motor;
+FakeStepper* stepper=&motor;
+""" + section('void drive(', 'String statusJson') + section('bool validSettings()', 'void setupWeb()') + r"""
 void sensors(float speed){
   skConnected=true;
   sSog={speed,clockMs}; sRud={0,clockMs}; sHdg={359,clockMs}; sRot={0,clockMs};
 }
 int main(){
-  assert(validSettings());
+  memory["kp"]=1.2f; loadConfig();
+  assert(validSettings() && cfg.kp==1.2f && !measured());
+  cfg.kp=1;
+  sensors(10); doEngage(); assert(apState==AP_STANDBY);
+  jogDir=1; jogUntil=clockMs+400; controlStep(clockMs,.05f);
+  assert(!direction && !jogDir);
+  cfg.stepsDeg=80.36f; cfg.portEnd=29; cfg.stbdEnd=35;
+  assert(!measured()); cfg.lashDeg=.4f; cfg.delayMs=150;
+  assert(validSettings() && measured() && limitHz()==401);
+  cfg.rudRate=4.5f;
+  assert(saveConfig());
+  cfg=Config{};loadConfig();
+  assert(cfg.stepsDeg==80.36f && cfg.rudRate==4.5f && cfg.delayMs==150 && cfg.lashDeg==.4f);
+  assert(cfg.portEnd==29 && cfg.stbdEnd==35);
+  brokenKey="stbdend"; assert(!saveConfig());
+  cfg=Config{};loadConfig();assert(!measured()); brokenKey.clear();
+  cfg.stepsDeg=80.36f;cfg.rudRate=5;assert(saveConfig());
+  puts("Profile persistence checks passed");
+  assert(effectiveRate()<=5 && travelReserve()>8 && travelReserve()<9);
+  assert(cmdPort()<21 && cmdStbd()<27 && cmdStbd()>26);
+  float oldReserve=travelReserve();
+  cfg.delayMs=500; assert(travelReserve()>oldReserve); cfg.delayMs=150;
+  cfg.stepsDeg=1600; assert(limitHz()==4000 && effectiveRate()==2.5f);
+  cfg.stepsDeg=1; assert(!validSettings()); cfg.stepsDeg=80.36f;
+  cfg.portEnd=5; assert(!validSettings()); cfg.portEnd=29;
+  cfg.stbdEnd=41; assert(!validSettings()); cfg.stbdEnd=35;
+  cfg.delayMs=-2; assert(!validSettings()); cfg.delayMs=150;
+  cfg.lashDeg=-.5f; assert(!validSettings()); cfg.lashDeg=.4f;
+  cfg.rudRate=NAN; assert(!validSettings()); cfg.rudRate=5;
+  for(int dir:{-1,1}){
+    sensors(10); doEngage(); sRot.v=-dir*50; controlStep(clockMs,.05f);
+    assert(rudCmd==(dir>0?cmdStbd():-cmdPort()) && direction==dir && hz==401);
+    sRud.v=dir>0?safeStbd():-safePort(); controlStep(clockMs,.05f);
+    assert(apState==AP_STANDBY && !direction && !canMove(dir) && canMove(-dir));
+    sRud.v=dir>0?36:-30; assert(!canMove(-dir));
+    sensors(10); goStandby(""); jogDir=dir; jogUntil=clockMs+400;
+    controlStep(clockMs,.05f); assert(direction==dir && hz==401);
+    sRud.v=-dir*.6f; controlStep(clockMs,.05f); assert(!direction && !jogDir);
+    sensors(10); doEngage(); targetDeg=30; controlStep(clockMs,.05f);
+    sRud.v=-.6f; controlStep(clockMs,.05f);
+    assert(!direction && apState==AP_STANDBY && string(alarmText)=="Falsche Ruderrichtung");
+  }
+  puts("Mechanical limits and direction checks passed");
   cfg.hdgTau=-.05f; assert(!validSettings()); cfg.hdgTau=.5f;
   cfg.minHz=5000; assert(!validSettings()); cfg.minHz=80;
   for(float speed : {8.99f,12.01f,NAN}){
@@ -61,7 +130,8 @@ js = section("// Passive Messfahrt", "let key=") + r"""
 const assert=require('node:assert/strict');
 const dom={}, $=id=>dom[id]??={}, au=true, w180=x=>(x+540)%360-180;
 const s={target:0,heading:359,ms:1000,rotSensor:true,rot:0,sog:10,rudder:0,
-         kp:1,kd:1,db:1,tau:.5,lim:30,rudderCmd:0};
+         kp:1,kd:1,db:1,tau:.5,lim:30,rudderCmd:0,calibrated:true,rate:5,portLim:24,stbdLim:25,
+         stepsDeg:640,rudRate:5,limitHz:3200,delayMs:0,lashDeg:0,portEnd:34,stbdEnd:35,reserve:10};
 recording=true;
 for(let i=0;i<=300;i++){s.ms+=400;sample(s)}
 assert(!recording && rows.length===301 && rows[0].error===1);
@@ -74,9 +144,14 @@ for(let i=0;i<rows.length;i++){
 assert.match(analyse(rows),/Keine robuste/);
 for(const r of rows)r.kp=.3;
 assert.match(analyse(rows),/Simulation: Kp/);
+assert.equal(rows[0].stepsDeg,640);
+rows[0].cmd=-24;assert.match(analyse(rows),/Ruderlimit/);rows[0].cmd=0;
+rows[0].rudder=25;assert.match(analyse(rows),/Ruderlimit/);rows[0].rudder=1;
+for(const r of rows){r.delayMs=150;r.lashDeg=.4;r.rate=3}
+assert.match(analyse(rows),/Simulation|Keine robuste/);
 for(const r of rows.slice(215))r.rot=0;
 assert.match(analyse(rows),/Gegenprobe/);
-for(const bad of [{sog:8},{rotSensor:false},{ms:s.ms+2000},{target:10}]){
+for(const bad of [{calibrated:false},{sog:8},{rotSensor:false},{ms:s.ms+2000},{target:10}]){
  recording=true;sample({...s,...bad});assert(!recording && rows.length===301)
 }
 console.log("Trial checks passed");

@@ -43,6 +43,10 @@ struct Config {
   float rudDb = 1.0f;     // Totband Ruder [Grad]
   float kv = 100.0f;      // Motor-Hz pro Grad Ruderfehler
   float minHz = 80.0f, maxHz = 4000.0f, accel = 6000.0f, jogHz = 800.0f;
+  // Positive angular distances from neutral. Unknown measurements inhibit all motion.
+  float stepsDeg = 0, rudRate = 5, portEnd = 0, stbdEnd = 0;
+  float lashDeg = -1;
+  int delayMs = -1;
   float maxKmh = 12.0f;   // darueber: Standby
   int   staleMs = 1000;   // Sensordaten aelter -> Standby
   float maxErr = 60.0f;   // Kursabweichung [Grad] ...
@@ -89,6 +93,12 @@ Field fields[] = {
   {"maxhz",  "Motor max. Hz",                     'f', &cfg.maxHz,   false},
   {"accel",  "Motor Beschleunigung [Hz/s]",       'f', &cfg.accel,   false},
   {"joghz",  "Jog-Geschwindigkeit [Hz]",          'f', &cfg.jogHz,   false},
+  {"stepsdeg","STEP-Impulse pro Grad Ruder",       'f', &cfg.stepsDeg,false},
+  {"rudrate", "Max. Rudergeschwindigkeit [°/s]",  'f', &cfg.rudRate, false},
+  {"portend", "Anschlag Backbord [° ab Mitte]",   'f', &cfg.portEnd, false},
+  {"stbdend", "Anschlag Steuerbord [° ab Mitte]", 'f', &cfg.stbdEnd, false},
+  {"lashdeg", "Umkehrspiel am Ruder [°]",         'f', &cfg.lashDeg, false},
+  {"delayms", "Gemessene Verzögerung [ms]",       'i', &cfg.delayMs, false},
   {"maxkmh", "Obergrenze AUTO [9–12 km/h]",       'f', &cfg.maxKmh,  false},
   {"stale",  "Sensor-Timeout [ms]",               'i', &cfg.staleMs, false},
   {"maxerr", "Max. Kursabweichung [Grad]",        'f', &cfg.maxErr,  false},
@@ -111,20 +121,30 @@ void loadConfig() {
       case 'b': *(bool*)f.ptr = p.getBool(f.key); break;
     }
   }
+  // Older versions have no calibration. Ignore a partially saved profile.
+  if (!p.getBool("profileOK", false)) cfg.stepsDeg = 0;
   p.end();
 }
-void saveConfig() {
-  Preferences p; p.begin("ap", false);
-  for (size_t i = 0; i < NFIELDS; i++) {
+bool saveConfig() {
+  Preferences p;
+  if (!p.begin("ap", false)) return false;
+  bool ok = p.putBool("profileOK", false) != 0;
+  for (size_t i = 0; ok && i < NFIELDS; i++) {
     Field& f = fields[i];
     switch (f.type) {
-      case 's': p.putString(f.key, *(String*)f.ptr); break;
-      case 'f': p.putFloat(f.key, *(float*)f.ptr); break;
-      case 'i': p.putInt(f.key, *(int*)f.ptr); break;
-      case 'b': p.putBool(f.key, *(bool*)f.ptr); break;
+      case 's': {
+        const String& value = *(String*)f.ptr;
+        ok = p.putString(f.key, value) == value.length();
+        break;
+      }
+      case 'f': ok = p.putFloat(f.key, *(float*)f.ptr) != 0; break;
+      case 'i': ok = p.putInt(f.key, *(int*)f.ptr) != 0; break;
+      case 'b': ok = p.putBool(f.key, *(bool*)f.ptr) != 0; break;
     }
   }
+  if (ok) ok = p.putBool("profileOK", true) != 0;
   p.end();
+  return ok;
 }
 
 // --------------------------------- Signale ----------------------------------
@@ -140,10 +160,41 @@ enum ApState { AP_STANDBY, AP_AUTO };
 ApState apState = AP_STANDBY;
 char  alarmText[56] = "";
 float targetDeg = 0, rudCmd = 0, rotUsed = 0, errFilt = 0;
+int stallDir = 0;
 uint32_t errBadSince = 0, stallRefT = 0; float stallRefRud = 0;
 int jogDir = 0; uint32_t jogUntil = 0;
 uint32_t restartAt = 0;
 bool skConnected = false;
+
+// All motor commands share this ceiling, including manual jog.
+float limitHz() {
+  return floorf(min(cfg.maxHz, cfg.stepsDeg * cfg.rudRate));
+}
+float effectiveRate() {
+  return cfg.stepsDeg > 0 ? limitHz() / cfg.stepsDeg : 0;
+}
+bool measured() {
+  return cfg.stepsDeg > 0 && cfg.portEnd > 0 && cfg.stbdEnd > 0 &&
+         cfg.lashDeg >= 0 && cfg.delayMs >= 0;
+}
+// Estimate travel during feedback loss, loop delay and linear deceleration.
+// Leave one extra degree. This cannot replace physical travel limits.
+float travelReserve() {
+  if (!measured() || cfg.accel < 1) return 0;
+  float seconds = (float(cfg.delayMs) + cfg.staleMs + 250) * .001f;
+  return 1.0f + effectiveRate() * (seconds + limitHz() / (2 * floorf(cfg.accel)));
+}
+float safePort() { return max(0.0f, cfg.portEnd - travelReserve()); }
+float safeStbd() { return max(0.0f, cfg.stbdEnd - travelReserve()); }
+float cmdPort() { return min(cfg.rudLim, safePort()); }
+float cmdStbd() { return min(cfg.rudLim, safeStbd()); }
+bool beyondEnd() { return sRud.v < -cfg.portEnd || sRud.v > cfg.stbdEnd; }
+bool canMove(int dir) {
+  if (!measured() || !isfinite(sRud.v) || beyondEnd()) return false;
+  float jogBound = cfg.rudLim + 5.0f;
+  return dir > 0 ? sRud.v < min(jogBound, safeStbd()) :
+         dir < 0 && sRud.v > -min(jogBound, safePort());
+}
 
 // -------------------------------- Schrittmotor ------------------------------
 FastAccelStepperEngine engine;
@@ -152,9 +203,9 @@ FastAccelStepper* stepper = nullptr;
 // dir: +1 = Ruder nach Steuerbord, -1 = nach Backbord; hz = Betrag
 void drive(float hz, int dir) {
   if (!stepper) return;
-  if (hz < 1.0f || dir == 0) { if (stepper->isRunning()) stepper->stopMove(); return; }
+  if (hz < 1.0f || !canMove(dir)) { if (stepper->isRunning()) stepper->stopMove(); return; }
   if (cfg.invMot) dir = -dir;
-  stepper->setSpeedInHz((uint32_t)min(hz, cfg.maxHz));
+  stepper->setSpeedInHz((uint32_t)min(hz, limitHz()));
   stepper->setAcceleration((int32_t)cfg.accel);
   if (dir > 0) stepper->runForward(); else stepper->runBackward();
 }
@@ -162,16 +213,18 @@ void drive(float hz, int dir) {
 // -------------------------------- Zustandswechsel ---------------------------
 void goStandby(const char* alarm) {
   apState = AP_STANDBY;
-  jogDir = 0; rudCmd = 0;
+  jogDir = 0; rudCmd = 0; stallRefT = 0;
   drive(0, 0);
   strlcpy(alarmText, alarm, sizeof(alarmText));
 }
 
 const char* autoBlock() {
   if (!stepper || restartAt || jogDir) return "Antrieb nicht bereit";
+  if (!measured()) return "Mechanik unter Einstellungen eintragen";
   if (!skConnected || !fresh(sHdg, cfg.staleMs) || !fresh(sRud, cfg.staleMs))
     return "Signal K / Kurs / Ruder fehlen";
-  if (fabsf(sRud.v) > 40.0f) return "Ruderwinkel unplausibel";
+  if (beyondEnd() || sRud.v <= -safePort() || sRud.v >= safeStbd())
+    return "Ruder an Sicherheitsgrenze";
   if (!fresh(sSog, 3000)) return "SOG fehlt";
   if (sSog.v < 9.0f || sSog.v > cfg.maxKmh || sSog.v > 12.0f)
     return "SOG ausserhalb AUTO-Bereich";
@@ -186,6 +239,19 @@ void doEngage() {
   errFilt = 0; errBadSince = 0; stallRefT = 0;
   alarmText[0] = 0;
   apState = AP_AUTO;
+}
+
+// Track motion in rudder coordinates, before motor polarity inversion.
+void guardedDrive(uint32_t now, float hz, int dir) {
+  if (!canMove(dir)) { goStandby("Rudergrenze"); return; }
+  if (!stallRefT || stallDir != dir) {
+    stallRefT = now; stallRefRud = sRud.v; stallDir = dir;
+  }
+  float progress = (sRud.v - stallRefRud) * dir;
+  if (progress <= -0.5f) { goStandby("Falsche Ruderrichtung"); return; }
+  if (progress >= 0.5f) { stallRefT = now; stallRefRud = sRud.v; }
+  else if (now - stallRefT > 3000) { goStandby("Ruder reagiert nicht"); return; }
+  drive(hz, dir);
 }
 
 // ----------------------------------- Regler ---------------------------------
@@ -203,10 +269,9 @@ void controlStep(uint32_t now, float dt) {
   if (apState == AP_STANDBY) {
     rudCmd = 0;
     if (jogDir != 0 && (int32_t)(jogUntil - now) > 0) {
-      bool stop = !skConnected || !fresh(sRud, cfg.staleMs) || fabsf(sRud.v) > 40 ||
-                  ((jogDir > 0 && sRud.v >= cfg.rudLim + 5) || (jogDir < 0 && sRud.v <= -(cfg.rudLim + 5)));
-      if (stop) goStandby("Rudertest gesperrt"); else drive(cfg.jogHz, jogDir);
-    } else { jogDir = 0; drive(0, 0); }
+      if (!skConnected || !fresh(sRud, cfg.staleMs)) goStandby("Rudertest gesperrt");
+      else guardedDrive(now, cfg.jogHz, jogDir);
+    } else { jogDir = 0; stallRefT = 0; drive(0, 0); }
     return;
   }
 
@@ -217,7 +282,7 @@ void controlStep(uint32_t now, float dt) {
   float e = wrap180(targetDeg - sHdg.v);
   errFilt += (dt / (cfg.hdgTau + dt)) * (e - errFilt);
   float eDb = applyDb(errFilt, cfg.hdgDb);
-  rudCmd = constrain(cfg.kp * eDb - cfg.kd * rotUsed, -cfg.rudLim, cfg.rudLim);
+  rudCmd = constrain(cfg.kp * eDb - cfg.kd * rotUsed, -cmdPort(), cmdStbd());
 
   if (fabsf(e) > cfg.maxErr) {
     if (!errBadSince) errBadSince = now;
@@ -226,15 +291,10 @@ void controlStep(uint32_t now, float dt) {
 
   // ---- innere Schleife: Soll-Ruder -> Motor-Drehzahl ----
   float rudErr = rudCmd - sRud.v;
-  float hardLim = cfg.rudLim + 5.0f;
-  bool blocked = (rudErr > 0 && sRud.v >= hardLim) || (rudErr < 0 && sRud.v <= -hardLim);
-  if (fabsf(rudErr) <= cfg.rudDb || blocked) {
+  if (fabsf(rudErr) <= cfg.rudDb) {
     drive(0, 0); stallRefT = 0;
   } else {
-    drive(max(cfg.minHz, cfg.kv * fabsf(rudErr)), rudErr > 0 ? 1 : -1);
-    // Blockade / Reibrad rutscht: Motor laeuft, Ruder bewegt sich nicht
-    if (!stallRefT || fabsf(sRud.v - stallRefRud) >= 0.5f) { stallRefT = now; stallRefRud = sRud.v; }
-    else if (now - stallRefT > 3000) { goStandby("Ruder reagiert nicht (Reibrad/Blockade)"); return; }
+    guardedDrive(now, max(cfg.minHz, cfg.kv * fabsf(rudErr)), rudErr > 0 ? 1 : -1);
   }
 }
 
@@ -253,6 +313,13 @@ String statusJson() {
   d["rudder"] = fresh(sRud, cfg.staleMs) ? sRud.v : NAN;
   d["rudderCmd"] = rudCmd;
   d["lim"] = cfg.rudLim;
+  d["calibrated"] = stepper && measured();
+  d["stepsDeg"] = cfg.stepsDeg; d["rudRate"] = cfg.rudRate;
+  d["portEnd"] = cfg.portEnd; d["stbdEnd"] = cfg.stbdEnd;
+  d["lashDeg"] = cfg.lashDeg; d["delayMs"] = cfg.delayMs;
+  d["limitHz"] = limitHz(); d["rate"] = effectiveRate();
+  d["portLim"] = cmdPort(); d["stbdLim"] = cmdStbd();
+  d["reserve"] = travelReserve();
   d["rot"] = fresh(sRot, 500) ? sRot.v : rotUsed;
   d["sog"] = fresh(sSog, 3000) ? sSog.v : NAN;
   d["sk"] = skConnected;
@@ -341,6 +408,12 @@ bool authorized() {
 }
 
 bool validSettings() {
+  if (!(cfg.stepsDeg >= 0 && cfg.stepsDeg <= 100000 && cfg.rudRate > 0 && cfg.rudRate <= 40 &&
+        cfg.portEnd >= 0 && cfg.portEnd <= 40 && cfg.stbdEnd >= 0 && cfg.stbdEnd <= 40 &&
+        (cfg.lashDeg == -1 || (cfg.lashDeg >= 0 && cfg.lashDeg <= 40)) &&
+        cfg.delayMs >= -1 && cfg.delayMs <= 3000)) return false;
+  if (measured() && (limitHz() < cfg.minHz || cmdPort() <= cfg.rudDb || cmdStbd() <= cfg.rudDb ||
+                     cfg.lashDeg >= min(cfg.portEnd, cfg.stbdEnd))) return false;
   return cfg.maxKmh >= 9 && cfg.maxKmh <= 12 && cfg.staleMs >= 100 && cfg.staleMs <= 3000 &&
     cfg.kp > 0 && cfg.kp <= 20 && cfg.kd >= 0 && cfg.kd <= 50 &&
     cfg.hdgDb >= 0 && cfg.hdgDb <= 15 && cfg.hdgTau >= 0 && cfg.hdgTau <= 10 &&
@@ -366,7 +439,14 @@ void setupWeb() {
     }
     else if (k == "standby") { alarmText[0] = 0; goStandby(""); }
     else if (k == "adj") { if (apState == AP_AUTO && fabsf(v) <= 30.0f) targetDeg = wrap360(targetDeg + v); }
-    else if (k == "jog") { if (stepper && apState == AP_STANDBY && !restartAt && fabsf(v) == 1 && skConnected && fresh(sRud, cfg.staleMs)) { jogDir = v > 0 ? 1 : -1; jogUntil = millis() + 400; } }
+    else if (k == "jog") {
+      int dir = v > 0 ? 1 : -1;
+      if (!stepper || alarmText[0] || apState != AP_STANDBY || restartAt || fabsf(v) != 1 ||
+          !skConnected || !fresh(sRud, cfg.staleMs) || !canMove(dir)) {
+        server.send(409, "text/plain", "Rudertest gesperrt"); return;
+      }
+      jogDir = dir; jogUntil = millis() + 400;
+    }
     server.send(200, "text/plain", "OK");
   });
 
@@ -383,7 +463,7 @@ void setupWeb() {
   });
   server.on("/api/config", HTTP_POST, []() {
     if (!authorized()) return;
-    if (apState != AP_STANDBY || jogDir || restartAt) { server.send(409, "text/plain", "Standby erforderlich"); return; }
+    if (apState != AP_STANDBY || jogDir || restartAt || (stepper && stepper->isRunning())) { server.send(409, "text/plain", "Standby erforderlich"); return; }
     Config previous = cfg;
     int n = 0;
     for (size_t i = 0; i < NFIELDS; i++) {
@@ -402,9 +482,17 @@ void setupWeb() {
       setField(fields[i], v);
     }
     if (n == 0) { server.send(400, "text/plain", "keine Daten empfangen"); return; }
-    if (!validSettings()) { cfg = previous; server.send(400, "text/plain", "Grenzwerte pruefen"); return; }
+    if (!validSettings()) {
+      cfg = previous;
+      server.send(400, "text/plain", "Grenzwerte, Mindestfrequenz und Platz für Bremsreserve prüfen");
+      return;
+    }
     if (previous.invRud != cfg.invRud || previous.invRot != cfg.invRot) sRud.t = sRot.t = 0;
-    saveConfig();
+    if (!saveConfig()) {
+      cfg = previous; cfg.stepsDeg = 0;
+      goStandby("Speicherfehler - Mechanik pruefen");
+      server.send(500, "text/plain", alarmText); return;
+    }
     server.send(200, "text/plain", "OK");
   });
   server.on("/api/reboot", HTTP_POST, []() {

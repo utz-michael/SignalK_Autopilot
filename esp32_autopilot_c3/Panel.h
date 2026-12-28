@@ -67,6 +67,8 @@ button.m{background:var(--ok);color:#06210f;font-size:20px}button.m.s{background
 </div>
 
 <div id="cfg" hidden>
+<div id="mechanics" class="box" aria-live="polite"></div>
+<div class="bar"><button class="b" onclick="stopJog()">STOP / Alarm quittieren</button></div>
 <b>Ruder-Test (nur Standby, gedr&uuml;ckt halten)</b>
 <div class="bar"><button class="b" id="jm">&#9664; Backbord</button><button class="b" id="jp">Steuerbord &#9654;</button></div>
 <b>Konfiguration</b><div id="f"></div>
@@ -95,7 +97,8 @@ function analyse(rows) {
  const summary=seconds.toFixed(0)+' s · RMS '+rms.toFixed(2)+'°';
  const skip=msg=>summary+' · '+msg;
  if(seconds<120 || rows.length<240) return skip('Mindestens 120 s messen');
- if(rows.some(r=>Math.abs(r.error)>15 || Math.abs(r.rudder)>=r.lim || r.target!==last.target))
+ if(rows.some(r=>Math.abs(r.error)>15 || r.rudder<=-r.portLim || r.rudder>=r.stbdLim ||
+                r.cmd<=-r.portLim || r.cmd>=r.stbdLim || r.target!==last.target))
    return skip('Abweichung, Kurswechsel oder Ruderlimit zu groß');
  // Lokales Giermodell: dROT/dt = a * Ruder - b * ROT + c.
  // Fit und Gegenprobe mit getrennten Zeitabschnitten.
@@ -124,13 +127,23 @@ function analyse(rows) {
  function score(p,d,lag){
    let cost=0;
    for(const initial of [-5,5]){
-     let e=initial,f=0,r=0,w=0;
+     let e=initial,f=0,r=0,w=0,dir=0,slack=0;
+     const delay=Math.ceil(last.delayMs/50), commands=[];
      for(let i=0;i<600;i++){
        f+=.05/(last.tau+.05)*(e-f);
        const u=p*Math.sign(f)*Math.max(0,Math.abs(f)-last.db)-d*w;
-       if(Math.abs(u)>=last.lim || Math.abs(e)>15) return Infinity;
-       const dr=Math.max(-5,Math.min(5,(u-r)/lag));
-       r+=.05*dr; w+=.05*(a*r-b*w+c); e-=.05*w;
+       if(u<=-last.portLim || u>=last.stbdLim || Math.abs(e)>15) return Infinity;
+       commands.push(u);
+       const demand=i<delay?0:commands[i-delay];
+       const dr=Math.max(-last.rate,Math.min(last.rate,(demand-r)/lag));
+       const sign=Math.sign(dr);
+       if(sign && dir && sign!==dir)slack=last.lashDeg;
+       if(sign)dir=sign;
+       const travel=.05*Math.abs(dr), lost=Math.min(slack,travel);
+       slack-=lost;
+       r+=sign*(travel-lost);
+       if(r<=-last.portLim || r>=last.stbdLim)return Infinity;
+       w+=.05*(a*r-b*w+c); e-=.05*w;
        cost+=e*e+.5*w*w+.05*dr*dr;
      }
    }
@@ -162,7 +175,7 @@ function startTrial(){
  $('result').textContent='Warte auf Messwerte';
 }
 function sample(s){
- const ready=au && !s.block && s.rotSensor && [s.sog,s.heading,s.rudder,s.rot].every(Number.isFinite) && s.sog>=9 && s.sog<=12;
+ const ready=au && s.calibrated && s.rate>0 && !s.block && s.rotSensor && [s.sog,s.heading,s.rudder,s.rot].every(Number.isFinite) && s.sog>=9 && s.sog<=12;
  $('trial').disabled=!recording&&!ready;
  if(!recording)return;
  const first=rows[0],prev=rows[rows.length-1];
@@ -171,7 +184,10 @@ function sample(s){
  }
  if(prev && ((s.ms-prev.ms)>>>0)<250)return;
  const t=first?((s.ms-first.ms)>>>0):0;
- rows.push({t,ms:s.ms,target:s.target,heading:s.heading,error:w180(s.target-s.heading),sog:s.sog,rot:s.rot,rudder:s.rudder,cmd:s.rudderCmd,kp:s.kp,kd:s.kd,db:s.db,tau:s.tau,lim:s.lim});
+ rows.push({t,ms:s.ms,target:s.target,heading:s.heading,error:w180(s.target-s.heading),sog:s.sog,rot:s.rot,rudder:s.rudder,cmd:s.rudderCmd,kp:s.kp,kd:s.kd,db:s.db,tau:s.tau,lim:s.lim,
+    stepsDeg:s.stepsDeg,rudRate:s.rudRate,portEnd:s.portEnd,stbdEnd:s.stbdEnd,
+    lashDeg:s.lashDeg,delayMs:s.delayMs,limitHz:s.limitHz,rate:s.rate,
+    portLim:s.portLim,stbdLim:s.stbdLim,reserve:s.reserve});
  $('progress').value=t/1000;
  $('result').textContent=Math.floor(t/1000)+' / 120 s · '+rows.length+' Messpunkte';
  if(t>=120000)finishTrial();
@@ -208,6 +224,11 @@ function toggleAuto(){
 }
 function render(s){
  au=s.state=='auto';
+ const info=s.calibrated
+    ? 'Grenzen: '+s.limitHz+' Hz · '+s.rate.toFixed(2)+'°/s · Sollbereich −'+s.portLim.toFixed(1)+'° bis +'+s.stbdLim.toFixed(1)+'° · Reserve '+s.reserve.toFixed(1)+'°'
+    : 'Mechanik unvollständig · AUTO und Rudertest gesperrt';
+ $('mechanics').textContent=info+(s.alarm?' · '+s.alarm:'');
+ $('jm').disabled=$('jp').disabled=!!s.alarm || !s.calibrated || !s.sk || s.rudder===null;
  if(au && !$('cfg').hidden && $('unlock').open)$('unlock').close();
  if(au){$('cfg').hidden=true;$('main').hidden=false}
  $('ready').textContent=s.block||'AUTO bereit · 9–12 km/h';
@@ -240,26 +261,39 @@ async function poll(){
  }finally{clearTimeout(timer);polling=false}
 }
 setInterval(poll,400);poll();
-function toggleConfig(){if(au)return;const h=$('cfg').hidden;$('cfg').hidden=!h;$('main').hidden=h;if(h)load().catch(e=>{$('m').textContent=e.message;toggleConfig()})}
+function toggleConfig(){if(au)return;cancelJog();const h=$('cfg').hidden;$('cfg').hidden=!h;$('main').hidden=h;if(h)load().catch(e=>{$('m').textContent=e.message;toggleConfig()})}
 async function load(){const a=await (await api('/api/config')).json(),f=$('f');f.innerHTML='';
- for(const x of a){const l=document.createElement('label');l.textContent=x.label;const i=document.createElement('input');i.name=x.key;
- if(x.type=='b'){i.type='checkbox';i.checked=x.value=='1'}else{i.type=x.secret?'password':'text';i.value=x.value;if(x.secret)i.placeholder='(unver\u00e4ndert)'}
+ for(const x of a){
+   if(x.key==='stepsdeg'){
+     const help=document.createElement('p');help.className='st';
+     help.textContent='Mechanik · Beide Anschläge positiv ab Mitte (max. 40°). STEP inklusive Mikroschritten. 0 bei Anschlag oder Impulszahl und −1 bei Spiel oder Verzögerung bedeuten unbekannt. Nur Messwerte eintragen.';
+     f.appendChild(help)
+   }
+   const l=document.createElement('label');l.textContent=x.label;const i=document.createElement('input');i.name=x.key;
+ if(x.type=='b'){i.type='checkbox';i.checked=x.value=='1'}else{i.type=x.secret?'password':'text';i.value=x.value;
+   if(x.type==='f'||x.type==='i'){i.inputMode='decimal';i.oninput=()=>{i.value=i.value.replace(',','.')}}
+   if(x.secret)i.placeholder='(unver\u00e4ndert)'}
  l.appendChild(i);f.appendChild(l)}}
 async function save(){const p=new URLSearchParams(),sent={};
  for(const i of document.querySelectorAll('#f input')){const v=i.type=='checkbox'?(i.checked?'1':'0'):i.value;p.append(i.name,v);if(i.type!='password')sent[i.name]=v}
  let ok=false;
  try{const r=await api('/api/config',{method:'POST',body:p});
   if(r.ok){await load();ok=true;
-   for(const i of document.querySelectorAll('#f input')){if(i.name in sent){const a=i.type=='checkbox'?(i.checked?'1':'0'):i.value,b=sent[i.name];if(a!==b&&!(a!==''&&Number(a)===Number(b)))ok=false}}}}catch(e){}
+   for(const i of document.querySelectorAll('#f input')){if(i.name in sent){const a=i.type=='checkbox'?(i.checked?'1':'0'):i.value,b=sent[i.name];if(a!==b&&!(a!==''&&Number(a)===Number(b)))ok=false}}}}catch(e){$('m').textContent=e.message;return}
  $('m').textContent=ok?'Gespeichert':'FEHLER: Werte nicht \u00fcbernommen';setTimeout(()=>$('m').textContent='',4000)}
+let cancelJog=()=>{};
+function stopJog(){
+ cancelJog();
+ fetch('/api/cmd?c=standby',{method:'POST'}).then(poll).catch(()=>{$('m').textContent='Stopp nicht bestätigt'});
+}
 function jog(id,d){
  let t,busy=false;
  const b=$(id),st=()=>clearInterval(t);
  async function go(){
-   if(busy || !key || au || $('cfg').hidden || document.hidden)return;
+   if(busy || !key || au || b.disabled || $('cfg').hidden || document.hidden){if(b.disabled)st();return}
    busy=true;
-   try{await api('/api/cmd?c=jog&v='+d,{method:'POST'})}catch(e){st()}finally{busy=false}
+   try{await api('/api/cmd?c=jog&v='+d,{method:'POST'})}catch(e){st();$('m').textContent=e.message}finally{busy=false}
  }
- b.onpointerdown=()=>{if(!key)return;st();go();t=setInterval(go,250)};window.addEventListener('blur',st);document.addEventListener('visibilitychange',st);b.onpointerup=b.onpointerleave=b.onpointercancel=st}
+ b.onpointerdown=()=>{if(!key || b.disabled)return;cancelJog();cancelJog=st;go();t=setInterval(go,250)};window.addEventListener('blur',st);document.addEventListener('visibilitychange',st);b.onpointerup=b.onpointerleave=b.onpointercancel=st}
 jog('jm',-1);jog('jp',1);
 </script></body></html>)rawliteral";
