@@ -149,7 +149,7 @@ pio run -t upload
 ### Erster Start
 
 1. Im Sketch können `DEFAULT_SSID` und `DEFAULT_PASS` gesetzt werden. Alternativ konfigurierst du das WLAN später über die Webseite.
-2. Findet der ESP kein WLAN, öffnet er nach 15 s ein eigenes Netz **`Autopilot-Setup`**. Die Konfiguration erreichst du dann unter `http://192.168.4.1/`.
+2. Kommt beim Start innerhalb von **5 Minuten** keine WLAN-Verbindung zustande, öffnet der ESP das unverschlüsselte Netz **Autopilot-Setup** mit der Konfiguration unter http://192.168.4.1/. Bei konfigurierter SSID versucht er alle 30 Sekunden zusätzlich zur automatischen Wiederverbindung, das Boots-WLAN zu erreichen. Sobald die Verbindung steht, schaltet er das Setup-Netz ab. Bei späteren Ausfällen versucht er weiter, sich zu verbinden. Das offene Netz wird erst nach einem Neustart und erneuter Wartezeit wieder angeboten.
 3. Im WLAN des Bootes ermittelst du die IP des ESP über die serielle Ausgabe (115200 Baud) oder die Geräteliste deines Routers und rufst `http://<ESP-IP>/` auf.
 4. Unter ⚙ **Konfiguration** den **Signal-K-Host** eintragen (Standard `10.10.1.42`, Port `3000`), speichern, **Neustart**.
 
