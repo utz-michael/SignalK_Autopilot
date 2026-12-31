@@ -438,20 +438,51 @@ void setupWeb() {
 }
 
 // ------------------------------------ Setup ---------------------------------
+constexpr uint32_t WIFI_SETUP_DELAY_MS = 5UL * 60UL * 1000UL;
+constexpr uint32_t WIFI_RETRY_MS = 30000UL;
+uint32_t wifiStartedAt, wifiLastTry, wifiLastApTry;
+bool wifiEverConnected = false;
+bool wifiWasConnected = false;
+bool setupApActive = false;
+bool wifiConfigured = false;
+
 void setupWifi() {
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(cfg.host.c_str());
   WiFi.setAutoReconnect(true);
-  WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
-  uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) delay(250);
-  if (WiFi.status() != WL_CONNECTED) {            // Notfall: eigenes Netz zur Konfiguration
-    WiFi.mode(WIFI_AP);
-    WiFi.softAP("Autopilot-Setup");
-    Serial.println("Kein WLAN - AP 'Autopilot-Setup' aktiv (192.168.4.1)");
-  } else {
-    Serial.printf("WLAN verbunden, IP %s\n", WiFi.localIP().toString().c_str());
+  wifiConfigured = cfg.ssid.length() > 0;
+  wifiStartedAt = wifiLastTry = wifiLastApTry = millis();
+  if (wifiConfigured) WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
+}
+
+// Nur beim Start ohne Verbindung das offene Setup-Netz anbieten.
+bool serviceWifi() {
+  const uint32_t now = millis();
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!wifiWasConnected)
+      Serial.printf("WLAN verbunden, IP %s\n", WiFi.localIP().toString().c_str());
+    wifiEverConnected = wifiWasConnected = true;
+    if (WiFi.getMode() == WIFI_AP_STA && WiFi.mode(WIFI_STA)) {
+      setupApActive = false;
+      Serial.println("Autopilot-Setup aus");
+    }
+    return true;
   }
+  if (wifiWasConnected) {
+    wifiWasConnected = false;
+    wifiLastTry = now;
+  }
+  if (!wifiEverConnected && !setupApActive &&
+      now - wifiStartedAt >= WIFI_SETUP_DELAY_MS && now - wifiLastApTry >= WIFI_RETRY_MS) {
+    wifiLastApTry = now;
+    setupApActive = WiFi.mode(WIFI_AP_STA) && WiFi.softAP("Autopilot-Setup");
+    Serial.println(setupApActive ? "Autopilot-Setup aktiv (192.168.4.1)" : "Setup-AP Start fehlgeschlagen");
+  }
+  if (wifiConfigured && now - wifiLastTry >= WIFI_RETRY_MS) {
+    wifiLastTry = now;
+    WiFi.reconnect();
+  }
+  return false;
 }
 
 void setup() {
@@ -484,7 +515,7 @@ void setup() {
 // ------------------------------------ Loop ----------------------------------
 void loop() {
   static uint32_t lastCtl = 0;
-  skWs.loop();
+  if (serviceWifi()) skWs.loop();
   server.handleClient();
 
   uint32_t now = millis();
