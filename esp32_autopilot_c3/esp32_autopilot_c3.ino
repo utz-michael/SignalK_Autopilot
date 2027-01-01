@@ -31,6 +31,10 @@
 #define CONTROL_PERIOD_MS 50  // 20 Hz
 
 // ------------------------------- Konfiguration ------------------------------
+// OMC Cobra trial profile. Positive distances from neutral, in degrees.
+constexpr float MAX_END_DEG = 30.0f;
+constexpr float MIN_RESERVE_DEG = 3.0f;
+constexpr float MAX_AUTO_DEG = 10.0f;
 struct Config {
   String ssid = DEFAULT_SSID, pass = DEFAULT_PASS, host = "esp-autopilot";
   String skHost = "10.10.1.42"; int skPort = 3000; String skToken = "";
@@ -38,11 +42,16 @@ struct Config {
   float kd = 1.0f;        // Grad Ruder pro (Grad/s) Drehrate
   float hdgDb = 1.0f;     // Totband Kursfehler [Grad]
   float hdgTau = 0.5f;    // Tiefpass Kursfehler [s]
-  float rudLim = 30.0f;   // max. Soll-Ruderwinkel [Grad]
+  float rudLim = MAX_AUTO_DEG;   // max. Soll-Ruderwinkel [Grad]
   float rudDb = 1.0f;     // Totband Ruder [Grad]
   float kv = 100.0f;      // Motor-Hz pro Grad Ruderfehler
   float minHz = 80.0f, maxHz = 4000.0f, accel = 6000.0f, jogHz = 800.0f;
-  float maxKmh = 15.0f;   // darueber: Standby
+  // Positive angular distances from neutral. Unknown measurements inhibit all motion.
+  float stepsDeg = 62, rudRate = 5, portEnd = MAX_END_DEG, stbdEnd = MAX_END_DEG;
+  bool omcChecked = false;  // Nominal values alone never authorize motion.
+  float lashDeg = -1;
+  int delayMs = -1;
+  float maxKmh = 12.0f;   // darueber: Standby
   int   staleMs = 1000;   // Sensordaten aelter -> Standby
   float maxErr = 60.0f;   // Kursabweichung [Grad] ...
   float maxErrT = 10.0f;  // ... laenger als [s] -> Standby
@@ -53,34 +62,6 @@ struct Config {
 struct Sig { float v = NAN; uint32_t t = 0; };
 
 struct Field { const char* key; const char* label; char type; void* ptr; bool secret; };
-Field fields[] = {
-  {"ssid",   "WLAN SSID (Neustart)",              's', &cfg.ssid,    false},
-  {"pass",   "WLAN Passwort (Neustart)",          's', &cfg.pass,    true},
-  {"host",   "Hostname (Neustart)",               's', &cfg.host,    false},
-  {"skhost", "Signal-K Host (Neustart)",          's', &cfg.skHost,  false},
-  {"skport", "Signal-K Port (Neustart)",          'i', &cfg.skPort,  false},
-  {"sktoken","Signal-K Token (Neustart)",         's', &cfg.skToken, true},
-  {"kp",     "Kp [Grad Ruder / Grad Fehler]",     'f', &cfg.kp,      false},
-  {"kd",     "Kd [Grad Ruder / (Grad/s)]",        'f', &cfg.kd,      false},
-  {"hdgdb",  "Totband Kurs [Grad]",               'f', &cfg.hdgDb,   false},
-  {"hdgtau", "Tiefpass Kursfehler [s]",           'f', &cfg.hdgTau,  false},
-  {"rudlim", "Max. Soll-Ruder [Grad]",            'f', &cfg.rudLim,  false},
-  {"ruddb",  "Totband Ruder [Grad]",              'f', &cfg.rudDb,   false},
-  {"kv",     "Motor-Hz pro Grad Ruderfehler",     'f', &cfg.kv,      false},
-  {"minhz",  "Motor min. Hz",                     'f', &cfg.minHz,   false},
-  {"maxhz",  "Motor max. Hz",                     'f', &cfg.maxHz,   false},
-  {"accel",  "Motor Beschleunigung [Hz/s]",       'f', &cfg.accel,   false},
-  {"joghz",  "Jog-Geschwindigkeit [Hz]",          'f', &cfg.jogHz,   false},
-  {"maxkmh", "Max. Geschwindigkeit [km/h]",       'f', &cfg.maxKmh,  false},
-  {"stale",  "Sensor-Timeout [ms]",               'i', &cfg.staleMs, false},
-  {"maxerr", "Max. Kursabweichung [Grad]",        'f', &cfg.maxErr,  false},
-  {"maxerrt","... laenger als [s]",               'f', &cfg.maxErrT, false},
-  {"invmot", "Motor-Drehrichtung invertieren",    'b', &cfg.invMot,  false},
-  {"invrud", "Ruderwinkel-Vorzeichen invertieren",'b', &cfg.invRud,  false},
-  {"invrot", "ROT-Vorzeichen invertieren",        'b', &cfg.invRot,  false},
-};
-const size_t NFIELDS = sizeof(fields) / sizeof(fields[0]);
-
 void setField(Field& f, const String& v) {
   switch (f.type) {
     case 's': *(String*)f.ptr = v; break;
@@ -97,6 +78,42 @@ String getField(const Field& f) {
     default:  return *(bool*)f.ptr ? "1" : "0";
   }
 }
+
+Field fields[] = {
+  {"ssid",   "WLAN SSID (Neustart)",              's', &cfg.ssid,    false},
+  {"pass",   "WLAN Passwort (Neustart)",          's', &cfg.pass,    true},
+  {"host",   "Hostname (Neustart)",               's', &cfg.host,    false},
+  {"skhost", "Signal-K Host (Neustart)",          's', &cfg.skHost,  false},
+  {"skport", "Signal-K Port (Neustart)",          'i', &cfg.skPort,  false},
+  {"sktoken","Signal-K Token (Neustart)",         's', &cfg.skToken, true},
+  {"kp",     "Kp [Grad Ruder / Grad Fehler]",     'f', &cfg.kp,      false},
+  {"kd",     "Kd [Grad Ruder / (Grad/s)]",        'f', &cfg.kd,      false},
+  {"hdgdb",  "Totband Kurs [Grad]",               'f', &cfg.hdgDb,   false},
+  {"hdgtau", "Tiefpass Kursfehler [s]",           'f', &cfg.hdgTau,  false},
+  {"rudlim", "Max. Soll-Ruder [bis 10°]",            'f', &cfg.rudLim,  false},
+  {"ruddb",  "Totband Ruder [Grad]",              'f', &cfg.rudDb,   false},
+  {"kv",     "Motor-Hz pro Grad Ruderfehler",     'f', &cfg.kv,      false},
+  {"minhz",  "Motor min. Hz",                     'f', &cfg.minHz,   false},
+  {"maxhz",  "Motor max. Hz",                     'f', &cfg.maxHz,   false},
+  {"accel",  "Motor Beschleunigung [Hz/s]",       'f', &cfg.accel,   false},
+  {"joghz",  "Jog-Geschwindigkeit [Hz]",          'f', &cfg.jogHz,   false},
+  {"stepsdeg","STEP-Impulse pro Grad Ruder",       'f', &cfg.stepsDeg,false},
+  {"rudrate", "Max. Rudergeschwindigkeit [°/s]",  'f', &cfg.rudRate, false},
+  {"portend", "Anschlag Backbord [° ab Mitte]",   'f', &cfg.portEnd, false},
+  {"stbdend", "Anschlag Steuerbord [° ab Mitte]", 'f', &cfg.stbdEnd, false},
+  {"lashdeg", "Umkehrspiel am Ruder [°]",         'f', &cfg.lashDeg, false},
+  {"delayms", "Gemessene Verzögerung [ms]",       'i', &cfg.delayMs, false},
+  {"omccheck", "Mechanik am Antrieb geprüft",     'b', &cfg.omcChecked, false},
+  {"maxkmh", "Obergrenze AUTO [9–12 km/h]",       'f', &cfg.maxKmh,  false},
+  {"stale",  "Sensor-Timeout [ms]",               'i', &cfg.staleMs, false},
+  {"maxerr", "Max. Kursabweichung [Grad]",        'f', &cfg.maxErr,  false},
+  {"maxerrt","... laenger als [s]",               'f', &cfg.maxErrT, false},
+  {"invmot", "Motor-Drehrichtung invertieren",    'b', &cfg.invMot,  false},
+  {"invrud", "Ruderwinkel-Vorzeichen invertieren",'b', &cfg.invRud,  false},
+  {"invrot", "ROT-Vorzeichen invertieren",        'b', &cfg.invRot,  false},
+};
+const size_t NFIELDS = sizeof(fields) / sizeof(fields[0]);
+
 void loadConfig() {
   Preferences p; p.begin("ap", false);
   for (size_t i = 0; i < NFIELDS; i++) {
@@ -109,25 +126,40 @@ void loadConfig() {
       case 'b': *(bool*)f.ptr = p.getBool(f.key); break;
     }
   }
+  // Preserve tighter settings. A new or interrupted profile needs verification.
+  if (!p.getBool("profileOK", false) || !p.isKey("stepsdeg") || !p.isKey("portend") ||
+      !p.isKey("stbdend") || !p.isKey("omccheck")) cfg.omcChecked = false;
+  for (float* end : {&cfg.portEnd, &cfg.stbdEnd}) {
+    if (*end > MAX_END_DEG) { *end = MAX_END_DEG; cfg.omcChecked = false; }
+  }
+  if (cfg.rudLim > MAX_AUTO_DEG) cfg.rudLim = MAX_AUTO_DEG;
   p.end();
 }
-void saveConfig() {
-  Preferences p; p.begin("ap", false);
-  for (size_t i = 0; i < NFIELDS; i++) {
+bool saveConfig() {
+  Preferences p;
+  if (!p.begin("ap", false)) return false;
+  bool ok = p.putBool("profileOK", false) != 0;
+  for (size_t i = 0; ok && i < NFIELDS; i++) {
     Field& f = fields[i];
     switch (f.type) {
-      case 's': p.putString(f.key, *(String*)f.ptr); break;
-      case 'f': p.putFloat(f.key, *(float*)f.ptr); break;
-      case 'i': p.putInt(f.key, *(int*)f.ptr); break;
-      case 'b': p.putBool(f.key, *(bool*)f.ptr); break;
+      case 's': {
+        const String& value = *(String*)f.ptr;
+        ok = p.putString(f.key, value) == value.length();
+        break;
+      }
+      case 'f': ok = p.putFloat(f.key, *(float*)f.ptr) != 0; break;
+      case 'i': ok = p.putInt(f.key, *(int*)f.ptr) != 0; break;
+      case 'b': ok = p.putBool(f.key, *(bool*)f.ptr) != 0; break;
     }
   }
+  if (ok) ok = p.putBool("profileOK", true) != 0;
   p.end();
+  return ok;
 }
 
 // --------------------------------- Signale ----------------------------------
 Sig sHdg, sRot, sRud, sSog;   // Grad, Grad/s, Grad, km/h
-bool fresh(const Sig& s, uint32_t ms) { return s.t != 0 && (millis() - s.t) <= ms; }
+bool fresh(const Sig& s, uint32_t ms) { return isfinite(s.v) && s.t != 0 && (millis() - s.t) <= ms; }
 
 float wrap360(float a) { a = fmodf(a, 360.0f); if (a < 0) a += 360.0f; return a; }
 float wrap180(float a) { return wrap360(a + 180.0f) - 180.0f; }
@@ -138,10 +170,42 @@ enum ApState { AP_STANDBY, AP_AUTO };
 ApState apState = AP_STANDBY;
 char  alarmText[56] = "";
 float targetDeg = 0, rudCmd = 0, rotUsed = 0, errFilt = 0;
+int stallDir = 0;
 uint32_t errBadSince = 0, stallRefT = 0; float stallRefRud = 0;
 int jogDir = 0; uint32_t jogUntil = 0;
 uint32_t restartAt = 0;
 bool skConnected = false;
+
+// All motor commands share this ceiling, including manual jog.
+float limitHz() {
+  return floorf(min(cfg.maxHz, cfg.stepsDeg * cfg.rudRate));
+}
+float effectiveRate() {
+  return cfg.stepsDeg > 0 ? limitHz() / cfg.stepsDeg : 0;
+}
+bool measured() {
+  return cfg.omcChecked && cfg.stepsDeg > 0 && cfg.portEnd > 0 && cfg.stbdEnd > 0 &&
+         cfg.lashDeg >= 0 && cfg.delayMs >= 0;
+}
+// Estimate travel during feedback loss, loop delay and linear deceleration.
+// Leave one extra degree. This cannot replace physical travel limits.
+float travelReserve() {
+  if (!measured() || cfg.accel < 1) return 0;
+  float seconds = (float(cfg.delayMs) + cfg.staleMs + 250) * .001f;
+  float dynamicDeg = 1.0f + effectiveRate() * (seconds + limitHz() / (2 * floorf(cfg.accel)));
+  return max(MIN_RESERVE_DEG, dynamicDeg);
+}
+float safePort() { return measured() ? max(0.0f, cfg.portEnd - travelReserve()) : 0; }
+float safeStbd() { return measured() ? max(0.0f, cfg.stbdEnd - travelReserve()) : 0; }
+float cmdPort() { return min(cfg.rudLim, safePort()); }
+float cmdStbd() { return min(cfg.rudLim, safeStbd()); }
+bool beyondEnd() { return sRud.v < -cfg.portEnd || sRud.v > cfg.stbdEnd; }
+bool canMove(int dir) {
+  if (!measured() || !isfinite(sRud.v) || beyondEnd()) return false;
+  float jogBound = cfg.rudLim + 5.0f;
+  return dir > 0 ? sRud.v < min(jogBound, safeStbd()) :
+         dir < 0 && sRud.v > -min(jogBound, safePort());
+}
 
 // -------------------------------- Schrittmotor ------------------------------
 FastAccelStepperEngine engine;
@@ -150,9 +214,9 @@ FastAccelStepper* stepper = nullptr;
 // dir: +1 = Ruder nach Steuerbord, -1 = nach Backbord; hz = Betrag
 void drive(float hz, int dir) {
   if (!stepper) return;
-  if (hz < 1.0f || dir == 0) { if (stepper->isRunning()) stepper->stopMove(); return; }
+  if (hz < 1.0f || !canMove(dir)) { if (stepper->isRunning()) stepper->stopMove(); return; }
   if (cfg.invMot) dir = -dir;
-  stepper->setSpeedInHz((uint32_t)min(hz, cfg.maxHz));
+  stepper->setSpeedInHz((uint32_t)min(hz, limitHz()));
   stepper->setAcceleration((int32_t)cfg.accel);
   if (dir > 0) stepper->runForward(); else stepper->runBackward();
 }
@@ -160,17 +224,45 @@ void drive(float hz, int dir) {
 // -------------------------------- Zustandswechsel ---------------------------
 void goStandby(const char* alarm) {
   apState = AP_STANDBY;
+  jogDir = 0; rudCmd = 0; stallRefT = 0;
   drive(0, 0);
   strlcpy(alarmText, alarm, sizeof(alarmText));
 }
 
+const char* autoBlock() {
+  if (!stepper || restartAt || jogDir) return "Antrieb nicht bereit";
+  if (!measured()) return "Mechanik messen und in Einstellungen bestaetigen";
+  if (!skConnected || !fresh(sHdg, cfg.staleMs) || !fresh(sRud, cfg.staleMs))
+    return "Signal K / Kurs / Ruder fehlen";
+  if (beyondEnd() || sRud.v <= -safePort() || sRud.v >= safeStbd())
+    return "Ruder an Sicherheitsgrenze";
+  if (!fresh(sSog, 3000)) return "SOG fehlt";
+  if (sSog.v < 9.0f || sSog.v > cfg.maxKmh || sSog.v > 12.0f)
+    return "SOG ausserhalb AUTO-Bereich";
+  return nullptr;
+}
+
 void doEngage() {
-  if (!fresh(sHdg, cfg.staleMs) || !fresh(sRud, cfg.staleMs)) { strlcpy(alarmText, "Kurs-/Ruderdaten fehlen", sizeof(alarmText)); return; }
-  if (fresh(sSog, 3000) && sSog.v > cfg.maxKmh) { strlcpy(alarmText, "Zu schnell fuer Autopilot", sizeof(alarmText)); return; }
+  if (apState == AP_AUTO) return;
+  if (const char* reason = autoBlock()) { goStandby(reason); return; }
+  jogDir = 0;
   targetDeg = sHdg.v;                       // aktuellen Kurs halten
   errFilt = 0; errBadSince = 0; stallRefT = 0;
   alarmText[0] = 0;
   apState = AP_AUTO;
+}
+
+// Track motion in rudder coordinates, before motor polarity inversion.
+void guardedDrive(uint32_t now, float hz, int dir) {
+  if (!canMove(dir)) { goStandby("Rudergrenze"); return; }
+  if (!stallRefT || stallDir != dir) {
+    stallRefT = now; stallRefRud = sRud.v; stallDir = dir;
+  }
+  float progress = (sRud.v - stallRefRud) * dir;
+  if (progress <= -0.5f) { goStandby("Falsche Ruderrichtung"); return; }
+  if (progress >= 0.5f) { stallRefT = now; stallRefRud = sRud.v; }
+  else if (now - stallRefT > 3000) { goStandby("Ruder reagiert nicht"); return; }
+  drive(hz, dir);
 }
 
 // ----------------------------------- Regler ---------------------------------
@@ -179,31 +271,29 @@ void controlStep(uint32_t now, float dt) {
   static uint32_t lastHdgT = 0; static float lastHdg = 0, rotEst = 0;
   if (sHdg.t != lastHdgT) {
     float dtH = (sHdg.t - lastHdgT) / 1000.0f;
-    if (lastHdgT && dtH > 0.02f && dtH < 1.0f) rotEst += 0.3f * (wrap180(sHdg.v - lastHdg) / dtH - rotEst);
+    if (lastHdgT && dtH >= 0.02f && dtH < 1.0f) rotEst += 0.3f * (wrap180(sHdg.v - lastHdg) / dtH - rotEst);
+    else if (!lastHdgT || dtH >= 1.0f) rotEst = 0;
     lastHdg = sHdg.v; lastHdgT = sHdg.t;
   }
   rotUsed = fresh(sRot, 500) ? sRot.v : rotEst;
 
   if (apState == AP_STANDBY) {
     rudCmd = 0;
-    if (jogDir != 0 && now < jogUntil) {
-      bool stop = fresh(sRud, cfg.staleMs) &&
-                  ((jogDir > 0 && sRud.v >= cfg.rudLim + 5) || (jogDir < 0 && sRud.v <= -(cfg.rudLim + 5)));
-      if (stop) drive(0, 0); else drive(cfg.jogHz, jogDir);
-    } else { jogDir = 0; drive(0, 0); }
+    if (jogDir != 0 && (int32_t)(jogUntil - now) > 0) {
+      if (!skConnected || !fresh(sRud, cfg.staleMs)) goStandby("Rudertest gesperrt");
+      else guardedDrive(now, cfg.jogHz, jogDir);
+    } else { jogDir = 0; stallRefT = 0; drive(0, 0); }
     return;
   }
 
   // ---- AUTO: Sicherheitspruefungen ----
-  if (!fresh(sHdg, cfg.staleMs) || !fresh(sRud, cfg.staleMs)) { goStandby("Sensordaten fehlen"); return; }
-  if (fresh(sSog, 3000) && sSog.v > cfg.maxKmh)              { goStandby("Geschwindigkeit ueber Limit"); return; }
-  if (fabsf(sRud.v) > 45.0f)                                 { goStandby("Ruderwinkel unplausibel"); return; }
+  if (const char* reason = autoBlock()) { goStandby(reason); return; }
 
   // ---- aeussere Schleife: Kurs -> Soll-Ruder ----
   float e = wrap180(targetDeg - sHdg.v);
   errFilt += (dt / (cfg.hdgTau + dt)) * (e - errFilt);
   float eDb = applyDb(errFilt, cfg.hdgDb);
-  rudCmd = constrain(cfg.kp * eDb - cfg.kd * rotUsed, -cfg.rudLim, cfg.rudLim);
+  rudCmd = constrain(cfg.kp * eDb - cfg.kd * rotUsed, -cmdPort(), cmdStbd());
 
   if (fabsf(e) > cfg.maxErr) {
     if (!errBadSince) errBadSince = now;
@@ -212,15 +302,10 @@ void controlStep(uint32_t now, float dt) {
 
   // ---- innere Schleife: Soll-Ruder -> Motor-Drehzahl ----
   float rudErr = rudCmd - sRud.v;
-  float hardLim = cfg.rudLim + 5.0f;
-  bool blocked = (rudErr > 0 && sRud.v >= hardLim) || (rudErr < 0 && sRud.v <= -hardLim);
-  if (fabsf(rudErr) <= cfg.rudDb || blocked) {
+  if (fabsf(rudErr) <= cfg.rudDb) {
     drive(0, 0); stallRefT = 0;
   } else {
-    drive(max(cfg.minHz, cfg.kv * fabsf(rudErr)), rudErr > 0 ? 1 : -1);
-    // Blockade / Reibrad rutscht: Motor laeuft, Ruder bewegt sich nicht
-    if (!stallRefT || fabsf(sRud.v - stallRefRud) >= 0.5f) { stallRefT = now; stallRefRud = sRud.v; }
-    else if (now - stallRefT > 3000) { goStandby("Ruder reagiert nicht (Reibrad/Blockade)"); return; }
+    guardedDrive(now, max(cfg.minHz, cfg.kv * fabsf(rudErr)), rudErr > 0 ? 1 : -1);
   }
 }
 
@@ -228,12 +313,26 @@ void controlStep(uint32_t now, float dt) {
 String statusJson() {
   JsonDocument d;
   d["state"] = apState == AP_AUTO ? "auto" : "standby";
+  const char* reason = autoBlock();
+  d["block"] = reason ? reason : "";
+  d["ms"] = millis();
+  d["rotSensor"] = fresh(sRot, 500);
+  d["kp"] = cfg.kp; d["kd"] = cfg.kd;
+  d["db"] = cfg.hdgDb; d["tau"] = cfg.hdgTau;
   d["target"] = targetDeg;
   d["heading"] = fresh(sHdg, cfg.staleMs) ? sHdg.v : NAN;
   d["rudder"] = fresh(sRud, cfg.staleMs) ? sRud.v : NAN;
   d["rudderCmd"] = rudCmd;
   d["lim"] = cfg.rudLim;
-  d["rot"] = rotUsed;
+  d["calibrated"] = stepper && measured();
+  d["stepsDeg"] = cfg.stepsDeg; d["rudRate"] = cfg.rudRate;
+  d["portEnd"] = cfg.portEnd; d["stbdEnd"] = cfg.stbdEnd;
+  d["lashDeg"] = cfg.lashDeg; d["delayMs"] = cfg.delayMs;
+  d["limitHz"] = limitHz(); d["rate"] = effectiveRate();
+  d["portLim"] = cmdPort(); d["stbdLim"] = cmdStbd();
+  d["reserve"] = travelReserve();
+  d["safePort"] = safePort(); d["safeStbd"] = safeStbd();
+  d["rot"] = fresh(sRot, 500) ? sRot.v : rotUsed;
   d["sog"] = fresh(sSog, 3000) ? sSog.v : NAN;
   d["sk"] = skConnected;
   d["alarm"] = alarmText;
@@ -255,10 +354,12 @@ void handleSkDelta(uint8_t* payload, size_t len) {
   if (deserializeJson(doc, payload, len, DeserializationOption::Filter(filter))) return;
   uint32_t now = millis();
   for (JsonObject u : doc["updates"].as<JsonArray>()) {
-    for (JsonObject v : u["values"].as<JsonArray>()) {
+    JsonArray values = u["values"].as<JsonArray>();
+    for (JsonObject v : values) {
       const char* path = v["path"];
       if (!path || !v["value"].is<float>()) continue;
       float val = v["value"].as<float>();
+      if (!isfinite(val) || fabsf(val) > 10000) continue;
       if (!strcmp(path, "navigation.headingMagnetic"))      { sHdg.v = wrap360(val * RAD_TO_DEG); sHdg.t = now; }
       else if (!strcmp(path, "navigation.rateOfTurn"))      { sRot.v = val * RAD_TO_DEG * (cfg.invRot ? -1 : 1); sRot.t = now; }
       else if (!strcmp(path, "steering.rudderAngle"))       { sRud.v = val * RAD_TO_DEG * (cfg.invRud ? -1 : 1); sRud.t = now; }
@@ -278,7 +379,11 @@ void skEvent(WStype_t type, uint8_t* payload, size_t length) {
         "{\"path\":\"steering.rudderAngle\",\"policy\":\"instant\",\"minPeriod\":50},"
         "{\"path\":\"navigation.speedOverGround\",\"policy\":\"instant\",\"minPeriod\":500}]}");
       break;
-    case WStype_DISCONNECTED: skConnected = false; break;
+    case WStype_DISCONNECTED:
+      skConnected = false;
+      sHdg.t = sRud.t = sSog.t = sRot.t = 0;
+      if (apState == AP_AUTO || jogDir) goStandby("Signal K getrennt");
+      break;
     case WStype_TEXT: handleSkDelta(payload, length); break;
     default: break;
   }
@@ -287,126 +392,59 @@ void skEvent(WStype_t type, uint8_t* payload, size_t length) {
 // ------------------------------------ Webseite ------------------------------
 WebServer server(80);
 
-const char INDEX_HTML[] PROGMEM = R"rawliteral(<!doctype html><html lang="de"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><meta name="theme-color" content="#1e2327">
-<title>Autopilot</title>
-<style>
-:root{--bg:#1e2327;--pn:#2a3238;--ln:#3b464e;--tx:#e8edf0;--mu:#8a98a3;--ac:#2ec4ff;--ok:#38d27a;--wa:#ffb020;--er:#ff4d4f}
-*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
-html,body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,sans-serif;min-height:100%}
-#app{max-width:480px;margin:0 auto;padding:10px;display:flex;flex-direction:column;gap:10px}
-.top{display:flex;justify-content:space-between;align-items:center}
-.pill{padding:5px 16px;border-radius:99px;font-weight:700;letter-spacing:.1em;background:var(--ln)}
-.pill.auto{background:var(--ok);color:#06210f}
-.st{color:var(--mu);font-size:13px}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--er);margin:0 10px 0 4px}.dot.on{background:var(--ok)}
-.gear{background:none;border:0;color:var(--mu);font-size:22px;padding:0 4px}
-.al{background:var(--er);color:#fff;font-weight:700;padding:10px;border-radius:10px;text-align:center;animation:bl 1s infinite}
-@keyframes bl{50%{opacity:.55}}
-svg{display:block;width:100%}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.box{background:var(--pn);border-radius:10px;padding:8px;text-align:center}
-.box small{display:block;color:var(--mu);font-size:11px;letter-spacing:.08em}.box b{font-size:20px}
-.row{display:grid;grid-template-columns:1fr 1fr 1.5fr 1fr 1fr;gap:8px}
-button.b{height:64px;border:0;border-radius:12px;background:var(--pn);color:var(--tx);font-size:18px;font-weight:700}
-button.b:active{background:var(--ln)}button.b:disabled{opacity:.3}
-button.m{background:var(--ok);color:#06210f;font-size:20px}button.m.s{background:var(--er);color:#fff}
-#off{position:fixed;inset:0;background:#000c;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:var(--wa)}
-#cfg label{display:flex;justify-content:space-between;align-items:center;margin:6px 0;font-size:14px;gap:8px}
-#cfg input{width:9em;background:var(--pn);border:1px solid var(--ln);color:var(--tx);border-radius:6px;padding:6px}
-#cfg input[type=checkbox]{width:auto}
-.bar{display:flex;gap:8px;margin:10px 0;flex-wrap:wrap}.bar button{flex:1;min-width:30%}
-[hidden]{display:none!important}
-</style></head><body><div id="app">
-<div class="top"><span id="pill" class="pill">STANDBY</span>
-<span class="st">Signal K<span id="sk" class="dot"></span><button class="gear" onclick="tg()">&#9881;</button></span></div>
+#include "Panel.h"
 
-<div id="main" style="display:flex;flex-direction:column;gap:10px">
-<div id="al" class="al" hidden></div>
-<svg id="dial" viewBox="-170 -170 340 340">
-<circle r="140" fill="#242b30" stroke="#3b464e" stroke-width="3"/>
-<g id="card"><g id="ticks"></g><g id="tg"><rect x="-7" y="-146" width="14" height="16" rx="3" fill="#2ec4ff"/></g></g>
-<path d="M0,-146 L-10,-168 H10 Z" fill="#ffb020"/>
-<text y="-30" text-anchor="middle" font-size="14" fill="#8a98a3" letter-spacing="2">MAG</text>
-<text id="hd" y="22" text-anchor="middle" font-size="58" font-weight="700" fill="#e8edf0">---</text>
-<text id="tv" y="56" text-anchor="middle" font-size="20" font-weight="700" fill="#2ec4ff"></text>
-</svg>
-<svg viewBox="-150 -24 300 48">
-<rect x="-140" y="-7" width="140" height="14" fill="#ff4d4f33"/><rect x="0" y="-7" width="140" height="14" fill="#38d27a33"/>
-<g stroke="#8a98a3" stroke-width="1.5"><line x1="-140" y1="-9" x2="-140" y2="9"/><line x1="-70" y1="-9" x2="-70" y2="9"/><line x1="0" y1="-11" x2="0" y2="11" stroke="#e8edf0" stroke-width="2.5"/><line x1="70" y1="-9" x2="70" y2="9"/><line x1="140" y1="-9" x2="140" y2="9"/></g>
-<g id="rc"><path d="M0,5 L-6,19 H6 Z" fill="#2ec4ff"/></g>
-<g id="rn"><path d="M0,-5 L-8,-21 H8 Z" fill="#e8edf0"/></g>
-</svg>
-<div class="stats"><div class="box"><small>RUDER</small><b id="rv">-</b></div><div class="box"><small>SOG km/h</small><b id="sg">-</b></div><div class="box"><small>ROT &deg;/s</small><b id="rt">-</b></div></div>
-<div class="row">
-<button class="b a" onclick="c('adj',-10)">&#9664;&#9664;10</button><button class="b a" onclick="c('adj',-1)">&#9664;1</button>
-<button id="mb" class="b m" onclick="mb()">AUTO</button>
-<button class="b a" onclick="c('adj',1)">1&#9654;</button><button class="b a" onclick="c('adj',10)">10&#9654;&#9654;</button>
-</div></div>
-
-<div id="cfg" hidden>
-<b>Ruder-Test (nur Standby, gedr&uuml;ckt halten)</b>
-<div class="bar"><button class="b" id="jm">&#9664; Backbord</button><button class="b" id="jp">Steuerbord &#9654;</button></div>
-<b>Konfiguration</b><div id="f"></div>
-<div class="bar"><button class="b" onclick="save()">Speichern</button><button class="b" onclick="if(confirm('Neustart?'))post('/api/reboot')">Neustart</button><button class="b" onclick="tg()">Zur&uuml;ck</button></div>
-<span id="m" class="st"></span>
-</div></div>
-<div id="off" hidden>ESP nicht erreichbar</div>
-<script>
-const $=i=>document.getElementById(i),w180=a=>((a+180)%360+360)%360-180,pad=n=>String(Math.round(n)%360).padStart(3,'0');
-let au=false,cont=null,disp=0,fails=0;
-(()=>{let g='';for(let a=0;a<360;a+=5){const L=a%30==0,M=a%10==0,r=L?118:M?124:129;
-g+=`<line y1="-${r}" y2="-136" transform="rotate(${a})" stroke="${L?'#e8edf0':'#6b7a85'}" stroke-width="${L?3:1.5}"/>`;
-if(L){const t=a==0?'N':a==90?'E':a==180?'S':a==270?'W':a/10;
-g+=`<text transform="rotate(${a}) translate(0,-98)" text-anchor="middle" dominant-baseline="middle" font-size="${a%90?16:24}" fill="${a?'#e8edf0':'#ff6b6b'}">${t}</text>`}}
-$('ticks').innerHTML=g})();
-(function an(){if(cont!==null){disp+=(cont-disp)*.2;$('card').setAttribute('transform','rotate('+(-disp).toFixed(2)+')')}requestAnimationFrame(an)})();
-function post(u){return fetch(u,{method:'POST'})}
-function c(k,v){post('/api/cmd?c='+k+(v?'&v='+v:'')).then(poll)}
-function mb(){c(au?'standby':'engage')}
-function render(s){
- au=s.state=='auto';
- $('pill').textContent=au?'AUTO':'STANDBY';$('pill').className='pill'+(au?' auto':'');
- $('sk').className='dot'+(s.sk?' on':'');
- $('al').hidden=!s.alarm;$('al').textContent=s.alarm||'';
- if(s.heading!==null){if(cont===null){cont=s.heading;disp=cont}else cont+=w180(s.heading-cont);$('hd').textContent=pad(s.heading)+'\u00b0'}else $('hd').textContent='---';
- $('tg').setAttribute('transform','rotate('+s.target+')');$('tg').style.display=au?'':'none';
- $('tv').textContent=au?'SOLL '+pad(s.target)+'\u00b0':'';
- const cl=x=>Math.max(-40,Math.min(40,x))*3.5;
- if(s.rudder!==null){$('rn').setAttribute('transform','translate('+cl(s.rudder)+',0)');$('rv').textContent=(s.rudder>=0?'S ':'P ')+Math.abs(s.rudder).toFixed(1)+'\u00b0'}else $('rv').textContent='-';
- $('rc').style.display=au?'':'none';$('rc').setAttribute('transform','translate('+cl(s.rudderCmd)+',0)');
- $('sg').textContent=s.sog===null?'-':s.sog.toFixed(1);$('rt').textContent=s.rot===null?'-':s.rot.toFixed(1);
- $('mb').textContent=au?'STANDBY':'AUTO';$('mb').className='b m'+(au?' s':'');
- document.querySelectorAll('.a').forEach(b=>b.disabled=!au);
+// Best-effort browser check only. No secret or user session is required.
+// The Signal K proxy strips Origin but forwards Fetch Metadata if supplied.
+bool foreignPost() {
+  String origin = server.header("Origin");
+  if (server.header("Sec-Fetch-Site") != "cross-site" &&
+      (!origin.length() || origin.equalsIgnoreCase(String("http://") + server.hostHeader()))) return false;
+  server.send(403, "text/plain", "Fremde Webseite");
+  return true;
 }
-async function poll(){try{render(await (await fetch('/api/status',{cache:'no-store'})).json());fails=0;$('off').hidden=true}catch(e){if(++fails>2)$('off').hidden=false}}
-setInterval(poll,400);poll();
-function tg(){const h=$('cfg').hidden;$('cfg').hidden=!h;$('main').hidden=h;if(h)load()}
-async function load(){const a=await (await fetch('/api/config')).json(),f=$('f');f.innerHTML='';
- for(const x of a){const l=document.createElement('label');l.textContent=x.label;const i=document.createElement('input');i.name=x.key;
- if(x.type=='b'){i.type='checkbox';i.checked=x.value=='1'}else{i.type=x.secret?'password':'text';i.value=x.value;if(x.secret)i.placeholder='(unver\u00e4ndert)'}
- l.appendChild(i);f.appendChild(l)}}
-async function save(){const p=new URLSearchParams(),sent={};
- for(const i of document.querySelectorAll('#f input')){const v=i.type=='checkbox'?(i.checked?'1':'0'):i.value;p.append(i.name,v);if(i.type!='password')sent[i.name]=v}
- let ok=false;
- try{const r=await fetch('/api/config?'+p.toString(),{method:'POST'});
-  if(r.ok){await load();ok=true;
-   for(const i of document.querySelectorAll('#f input')){if(i.name in sent){const a=i.type=='checkbox'?(i.checked?'1':'0'):i.value,b=sent[i.name];if(a!==b&&!(a!==''&&Number(a)===Number(b)))ok=false}}}}catch(e){}
- $('m').textContent=ok?'Gespeichert':'FEHLER: Werte nicht \u00fcbernommen';setTimeout(()=>$('m').textContent='',4000)}
-function jog(id,d){let t;const go=()=>post('/api/cmd?c=jog&v='+d),st=()=>clearInterval(t),b=$(id);
- b.onpointerdown=()=>{go();t=setInterval(go,250)};b.onpointerup=b.onpointerleave=b.onpointercancel=st}
-jog('jm',-1);jog('jp',1);
-</script></body></html>)rawliteral";
+
+bool validSettings() {
+  if (!(cfg.stepsDeg >= 0 && cfg.stepsDeg <= 100000 && cfg.rudRate > 0 && cfg.rudRate <= 40 &&
+        cfg.portEnd >= 0 && cfg.portEnd <= MAX_END_DEG && cfg.stbdEnd >= 0 && cfg.stbdEnd <= MAX_END_DEG &&
+        (cfg.lashDeg == -1 || (cfg.lashDeg >= 0 && cfg.lashDeg <= MAX_END_DEG)) &&
+        cfg.delayMs >= -1 && cfg.delayMs <= 3000)) return false;
+  if (cfg.omcChecked && !measured()) return false;
+  if (measured() && (limitHz() < cfg.minHz || cmdPort() <= cfg.rudDb || cmdStbd() <= cfg.rudDb ||
+                     cfg.lashDeg >= min(cfg.portEnd, cfg.stbdEnd))) return false;
+  return cfg.maxKmh >= 9 && cfg.maxKmh <= 12 && cfg.staleMs >= 100 && cfg.staleMs <= 3000 &&
+    cfg.kp > 0 && cfg.kp <= 20 && cfg.kd >= 0 && cfg.kd <= 50 &&
+    cfg.hdgDb >= 0 && cfg.hdgDb <= 15 && cfg.hdgTau >= 0 && cfg.hdgTau <= 10 &&
+    cfg.rudLim > 0 && cfg.rudLim <= MAX_AUTO_DEG && cfg.rudDb >= 0 && cfg.rudDb < cfg.rudLim &&
+    cfg.minHz >= 1 && cfg.minHz <= cfg.maxHz && cfg.maxHz <= 50000 &&
+    cfg.jogHz >= 1 && cfg.jogHz <= cfg.maxHz && cfg.kv > 0 && cfg.kv <= 10000 &&
+    cfg.accel >= 1 && cfg.accel <= 1000000 && cfg.maxErr > 0 && cfg.maxErr <= 180 &&
+    cfg.maxErrT > 0 && cfg.maxErrT <= 60 && cfg.skPort > 0 && cfg.skPort <= 65535;
+}
 
 void setupWeb() {
-  server.on("/", HTTP_GET, []() { server.send_P(200, "text/html; charset=utf-8", INDEX_HTML); });
+  const char* headers[] = {"Origin", "Sec-Fetch-Site"};
+  server.collectHeaders(headers, 2);
+  server.on("/", HTTP_GET, []() { server.sendHeader("Cache-Control", "no-store"); server.send_P(200, "text/html; charset=utf-8", INDEX_HTML); });
   server.on("/api/status", HTTP_GET, []() { server.send(200, "application/json", statusJson()); });
 
   server.on("/api/cmd", HTTP_POST, []() {
     String k = server.arg("c"); float v = server.arg("v").toFloat();
-    if (k == "engage") doEngage();
+    if (k != "standby" && foreignPost()) return;
+    if (k == "engage") {
+      doEngage();
+      if (apState != AP_AUTO) { server.send(409, "text/plain", alarmText); return; }
+    }
     else if (k == "standby") { alarmText[0] = 0; goStandby(""); }
     else if (k == "adj") { if (apState == AP_AUTO && fabsf(v) <= 30.0f) targetDeg = wrap360(targetDeg + v); }
-    else if (k == "jog") { if (apState == AP_STANDBY && v != 0) { jogDir = v > 0 ? 1 : -1; jogUntil = millis() + 400; } }
+    else if (k == "jog") {
+      int dir = v > 0 ? 1 : -1;
+      if (!stepper || alarmText[0] || apState != AP_STANDBY || restartAt || fabsf(v) != 1 ||
+          !skConnected || !fresh(sRud, cfg.staleMs) || !canMove(dir)) {
+        server.send(409, "text/plain", "Rudertest gesperrt"); return;
+      }
+      jogDir = dir; jogUntil = millis() + 400;
+    }
     server.send(200, "text/plain", "OK");
   });
 
@@ -421,23 +459,60 @@ void setupWeb() {
     String s; serializeJson(d, s); server.send(200, "application/json", s);
   });
   server.on("/api/config", HTTP_POST, []() {
+    if (foreignPost()) return;
+    if (apState != AP_STANDBY || jogDir || restartAt || (stepper && stepper->isRunning())) { server.send(409, "text/plain", "Standby erforderlich"); return; }
+    Config previous = cfg;
     int n = 0;
     for (size_t i = 0; i < NFIELDS; i++) {
       if (!server.hasArg(fields[i].key)) continue;
       n++;
       String v = server.arg(fields[i].key);
       if (fields[i].secret && v.length() == 0) continue;
+      if (fields[i].type == 'f' || fields[i].type == 'i') {
+        char* end = nullptr;
+        double number = strtod(v.c_str(), &end);
+        if (!v.length() || *end || !isfinite(number) || fabs(number) > 1000000 ||
+            (fields[i].type == 'i' && v != String((int)number))) {
+          cfg = previous; server.send(400, "text/plain", "Zahl ungueltig"); return;
+        }
+      }
       setField(fields[i], v);
     }
     if (n == 0) { server.send(400, "text/plain", "keine Daten empfangen"); return; }
-    saveConfig();
+    if (!server.hasArg("omccheck") && (cfg.stepsDeg != previous.stepsDeg ||
+        cfg.portEnd != previous.portEnd || cfg.stbdEnd != previous.stbdEnd ||
+        cfg.lashDeg != previous.lashDeg || cfg.delayMs != previous.delayMs)) cfg.omcChecked = false;
+    if (!validSettings()) {
+      cfg = previous;
+      server.send(400, "text/plain", "Messwerte, Soll-Ruder bis 10°, Anschläge bis 30°, Mindestfrequenz und Reserve prüfen");
+      return;
+    }
+    // Never forward existing credentials to a newly configured destination.
+    if ((previous.skHost != cfg.skHost || previous.skPort != cfg.skPort) &&
+        !server.arg("sktoken").length()) cfg.skToken = "";
+    if (previous.ssid != cfg.ssid && !server.arg("pass").length()) cfg.pass = "";
+    if (previous.invRud != cfg.invRud || previous.invRot != cfg.invRot) sRud.t = sRot.t = 0;
+    if (!saveConfig()) {
+      cfg = previous; cfg.omcChecked = false;
+      goStandby("Speicherfehler - Mechanik pruefen");
+      server.send(500, "text/plain", alarmText); return;
+    }
     server.send(200, "text/plain", "OK");
   });
-  server.on("/api/reboot", HTTP_POST, []() { restartAt = millis() + 500; server.send(200, "text/plain", "OK"); });
+  server.on("/api/reboot", HTTP_POST, []() {
+    if (foreignPost()) return;
+    if (apState != AP_STANDBY || jogDir) { server.send(409, "text/plain", "Standby erforderlich"); return; }
+    restartAt = millis() + 500; server.send(200, "text/plain", "OK"); });
   server.begin();
 }
 
 // ------------------------------------ Setup ---------------------------------
+// Fallback AP only; the boot WiFi uses the separately stored SSID/password.
+// This published default is not access control for an untrusted network.
+constexpr char WIFI_SETUP_SSID[] = "Autopilot-Setup";
+constexpr char WIFI_SETUP_PASSWORD[] = "Autopilot2027";
+static_assert(sizeof(WIFI_SETUP_PASSWORD) >= 9 && sizeof(WIFI_SETUP_PASSWORD) <= 64,
+              "WPA2 passphrase must be 8–63 characters");
 constexpr uint32_t WIFI_SETUP_DELAY_MS = 5UL * 60UL * 1000UL;
 constexpr uint32_t WIFI_RETRY_MS = 30000UL;
 uint32_t wifiStartedAt, wifiLastTry, wifiLastApTry;
@@ -445,6 +520,7 @@ bool wifiEverConnected = false;
 bool wifiWasConnected = false;
 bool setupApActive = false;
 bool wifiConfigured = false;
+bool skClientStarted = false;
 
 void setupWifi() {
   WiFi.mode(WIFI_STA);
@@ -455,7 +531,7 @@ void setupWifi() {
   if (wifiConfigured) WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
 }
 
-// Nur beim Start ohne Verbindung das offene Setup-Netz anbieten.
+// Beim Start ohne Verbindung nach fuenf Minuten das geschuetzte Setup-Netz anbieten.
 bool serviceWifi() {
   const uint32_t now = millis();
   if (WiFi.status() == WL_CONNECTED) {
@@ -471,11 +547,16 @@ bool serviceWifi() {
   if (wifiWasConnected) {
     wifiWasConnected = false;
     wifiLastTry = now;
+    // Do not keep previously received sensor values valid across a WiFi loss.
+    skConnected = false;
+    sHdg.t = sRud.t = sSog.t = sRot.t = 0;
+    if (apState == AP_AUTO || jogDir) goStandby("WLAN getrennt");
+    if (skClientStarted) skWs.disconnect();
   }
   if (!wifiEverConnected && !setupApActive &&
       now - wifiStartedAt >= WIFI_SETUP_DELAY_MS && now - wifiLastApTry >= WIFI_RETRY_MS) {
     wifiLastApTry = now;
-    setupApActive = WiFi.mode(WIFI_AP_STA) && WiFi.softAP("Autopilot-Setup");
+    setupApActive = WiFi.mode(WIFI_AP_STA) && WiFi.softAP(WIFI_SETUP_SSID, WIFI_SETUP_PASSWORD);
     Serial.println(setupApActive ? "Autopilot-Setup aktiv (192.168.4.1)" : "Setup-AP Start fehlgeschlagen");
   }
   if (wifiConfigured && now - wifiLastTry >= WIFI_RETRY_MS) {
@@ -488,6 +569,11 @@ bool serviceWifi() {
 void setup() {
   Serial.begin(115200);
   loadConfig();
+  if (isfinite(cfg.maxKmh) && cfg.maxKmh > 12) cfg.maxKmh = 12;
+  if (!validSettings()) {
+    strlcpy(alarmText, "Konfiguration pruefen, dann Neustart", sizeof(alarmText));
+    setupWifi(); setupWeb(); return;
+  }
 
   engine.init();
   stepper = engine.stepperConnectToPin(STEP_PIN);
@@ -510,19 +596,21 @@ void setup() {
   skWs.onEvent(skEvent);
   skWs.setReconnectInterval(2000);
   skWs.enableHeartbeat(15000, 3000, 2);
+  skClientStarted = true;
 }
 
 // ------------------------------------ Loop ----------------------------------
 void loop() {
   static uint32_t lastCtl = 0;
-  if (serviceWifi()) skWs.loop();
+  if (serviceWifi() && skClientStarted) skWs.loop();
   server.handleClient();
 
   uint32_t now = millis();
   if (now - lastCtl >= CONTROL_PERIOD_MS) {
     float dt = (now - lastCtl) / 1000.0f;
     lastCtl = now;
-    controlStep(now, dt);
+    if (dt > 0.25f && (apState == AP_AUTO || jogDir)) goStandby("Regelzyklus verzoegert");
+    else controlStep(now, dt);
   }
-  if (restartAt && now > restartAt) ESP.restart();
+  if (restartAt && (int32_t)(now - restartAt) >= 0) ESP.restart();
 }
