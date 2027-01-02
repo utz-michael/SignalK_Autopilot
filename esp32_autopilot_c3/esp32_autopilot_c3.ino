@@ -59,7 +59,7 @@ struct Config {
 } cfg;
 
 // Typen muessen VOR der ersten Funktion stehen (Arduino-IDE erzeugt Prototypen dort)
-struct Sig { float v = NAN; uint32_t t = 0; };
+struct Sig { float v = NAN; uint32_t t = 0; uint32_t samples = 0; };
 
 struct Field { const char* key; const char* label; char type; void* ptr; bool secret; };
 void setField(Field& f, const String& v) {
@@ -232,8 +232,9 @@ void goStandby(const char* alarm) {
 const char* autoBlock() {
   if (!stepper || restartAt || jogDir) return "Antrieb nicht bereit";
   if (!measured()) return "Mechanik messen und in Einstellungen bestaetigen";
-  if (!skConnected || !fresh(sHdg, cfg.staleMs) || !fresh(sRud, cfg.staleMs))
-    return "Signal K / Kurs / Ruder fehlen";
+  if (!skConnected) return "Signal K getrennt";
+  if (!fresh(sHdg, cfg.staleMs)) return "Magnetkurs fehlt oder zu alt";
+  if (!fresh(sRud, cfg.staleMs)) return "Ruderwinkel fehlt oder zu alt";
   if (beyondEnd() || sRud.v <= -safePort() || sRud.v >= safeStbd())
     return "Ruder an Sicherheitsgrenze";
   if (!fresh(sSog, 3000)) return "SOG fehlt";
@@ -310,6 +311,8 @@ void controlStep(uint32_t now, float dt) {
 }
 
 // ---------------------------------- Status ----------------------------------
+uint32_t skJsonErrors = 0;
+bool skSubscriptionSent = false;
 String statusJson() {
   JsonDocument d;
   d["state"] = apState == AP_AUTO ? "auto" : "standby";
@@ -335,6 +338,16 @@ String statusJson() {
   d["rot"] = fresh(sRot, 500) ? sRot.v : rotUsed;
   d["sog"] = fresh(sSog, 3000) ? sSog.v : NAN;
   d["sk"] = skConnected;
+  d["subSent"] = skConnected && skSubscriptionSent;
+  d["jsonErrors"] = skJsonErrors;
+  const uint32_t now = millis();
+  auto report = [&](const char* key, const Sig& sig) {
+    d[key]["count"] = sig.samples;
+    if (sig.t) d[key]["ageMs"] = now - sig.t;
+    else d[key]["ageMs"] = nullptr;
+  };
+  report("hdgRx", sHdg); report("sogRx", sSog);
+  report("rudRx", sRud); report("rotRx", sRot);
   d["alarm"] = alarmText;
   String s; serializeJson(d, s); return s;
 }
@@ -351,7 +364,7 @@ void handleSkDelta(uint8_t* payload, size_t len) {
     init = true;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, payload, len, DeserializationOption::Filter(filter))) return;
+  if (deserializeJson(doc, payload, len, DeserializationOption::Filter(filter))) { ++skJsonErrors; return; }
   uint32_t now = millis();
   for (JsonObject u : doc["updates"].as<JsonArray>()) {
     JsonArray values = u["values"].as<JsonArray>();
@@ -360,10 +373,10 @@ void handleSkDelta(uint8_t* payload, size_t len) {
       if (!path || !v["value"].is<float>()) continue;
       float val = v["value"].as<float>();
       if (!isfinite(val) || fabsf(val) > 10000) continue;
-      if (!strcmp(path, "navigation.headingMagnetic"))      { sHdg.v = wrap360(val * RAD_TO_DEG); sHdg.t = now; }
-      else if (!strcmp(path, "navigation.rateOfTurn"))      { sRot.v = val * RAD_TO_DEG * (cfg.invRot ? -1 : 1); sRot.t = now; }
-      else if (!strcmp(path, "steering.rudderAngle"))       { sRud.v = val * RAD_TO_DEG * (cfg.invRud ? -1 : 1); sRud.t = now; }
-      else if (!strcmp(path, "navigation.speedOverGround")) { sSog.v = val * 3.6f; sSog.t = now; }
+      if (!strcmp(path, "navigation.headingMagnetic"))      { sHdg.v = wrap360(val * RAD_TO_DEG); sHdg.t = now; ++sHdg.samples; }
+      else if (!strcmp(path, "navigation.rateOfTurn"))      { sRot.v = val * RAD_TO_DEG * (cfg.invRot ? -1 : 1); sRot.t = now; ++sRot.samples; }
+      else if (!strcmp(path, "steering.rudderAngle"))       { sRud.v = val * RAD_TO_DEG * (cfg.invRud ? -1 : 1); sRud.t = now; ++sRud.samples; }
+      else if (!strcmp(path, "navigation.speedOverGround")) { sSog.v = val * 3.6f; sSog.t = now; ++sSog.samples; }
     }
   }
 }
@@ -372,12 +385,15 @@ void skEvent(WStype_t type, uint8_t* payload, size_t length) {
   switch (type) {
     case WStype_CONNECTED:
       skConnected = true;
-      skWs.sendTXT(
+      sHdg.t = sRud.t = sRot.t = sSog.t = 0;
+      sHdg.samples = sRud.samples = sRot.samples = sSog.samples = skJsonErrors = 0;
+      // Stream actual updates only. Never refresh sensor timestamps by polling cached values.
+      skSubscriptionSent = skWs.sendTXT(
         "{\"context\":\"vessels.self\",\"subscribe\":["
-        "{\"path\":\"navigation.headingMagnetic\",\"policy\":\"instant\",\"minPeriod\":50},"
-        "{\"path\":\"navigation.rateOfTurn\",\"policy\":\"instant\",\"minPeriod\":50},"
-        "{\"path\":\"steering.rudderAngle\",\"policy\":\"instant\",\"minPeriod\":50},"
-        "{\"path\":\"navigation.speedOverGround\",\"policy\":\"instant\",\"minPeriod\":500}]}");
+        "{\"path\":\"navigation.headingMagnetic\",\"policy\":\"instant\"},"
+        "{\"path\":\"navigation.rateOfTurn\",\"policy\":\"instant\"},"
+        "{\"path\":\"steering.rudderAngle\",\"policy\":\"instant\"},"
+        "{\"path\":\"navigation.speedOverGround\",\"policy\":\"instant\"}]}");
       break;
     case WStype_DISCONNECTED:
       skConnected = false;
@@ -420,6 +436,21 @@ bool validSettings() {
     cfg.jogHz >= 1 && cfg.jogHz <= cfg.maxHz && cfg.kv > 0 && cfg.kv <= 10000 &&
     cfg.accel >= 1 && cfg.accel <= 1000000 && cfg.maxErr > 0 && cfg.maxErr <= 180 &&
     cfg.maxErrT > 0 && cfg.maxErrT <= 60 && cfg.skPort > 0 && cfg.skPort <= 65535;
+}
+
+const char* settingsError() {
+  if (cfg.maxKmh < 9 || cfg.maxKmh > 12) return "Grenzen: AUTO-Obergrenze auf 9 bis 12 km/h setzen";
+  if (cfg.omcChecked) {
+    if (cfg.lashDeg < 0 && cfg.delayMs < 0) return "Umkehrspiel und Verzögerung messen und eintragen";
+    if (cfg.lashDeg < 0) return "Umkehrspiel messen und eintragen";
+    if (cfg.delayMs < 0 || cfg.delayMs > 3000) return "Verzögerung in ms prüfen (0 bis 3000)";
+    if (!measured() || cfg.portEnd > MAX_END_DEG || cfg.stbdEnd > MAX_END_DEG)
+      return "Schritte pro Grad und beide Anschläge prüfen (positiv, bis 30°)";
+    if (cfg.lashDeg >= min(cfg.portEnd, cfg.stbdEnd)) return "Umkehrspiel muss kleiner als beide Anschläge sein";
+    if (limitHz() < cfg.minHz) return "Motor: Mindestfrequenz über mechanischem Limit";
+    if (cmdPort() <= cfg.rudDb || cmdStbd() <= cfg.rudDb) return "Zu wenig Ruderweg nach Abzug der Sicherheitsreserve";
+  }
+  return "Werte für Regelung, Motor, Grenzen und Netzwerk prüfen";
 }
 
 void setupWeb() {
@@ -473,7 +504,7 @@ void setupWeb() {
         double number = strtod(v.c_str(), &end);
         if (!v.length() || *end || !isfinite(number) || fabs(number) > 1000000 ||
             (fields[i].type == 'i' && v != String((int)number))) {
-          cfg = previous; server.send(400, "text/plain", "Zahl ungueltig"); return;
+          cfg = previous; server.send(400, "text/plain; charset=utf-8", String("Zahl prüfen: ") + fields[i].label); return;
         }
       }
       setField(fields[i], v);
@@ -483,8 +514,9 @@ void setupWeb() {
         cfg.portEnd != previous.portEnd || cfg.stbdEnd != previous.stbdEnd ||
         cfg.lashDeg != previous.lashDeg || cfg.delayMs != previous.delayMs)) cfg.omcChecked = false;
     if (!validSettings()) {
+      const char* message = settingsError();
       cfg = previous;
-      server.send(400, "text/plain", "Messwerte, Soll-Ruder bis 10°, Anschläge bis 30°, Mindestfrequenz und Reserve prüfen");
+      server.send(400, "text/plain; charset=utf-8", message);
       return;
     }
     // Never forward existing credentials to a newly configured destination.
