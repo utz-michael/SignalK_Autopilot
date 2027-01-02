@@ -121,6 +121,14 @@ Die Firmware verbindet sich per WebSocket mit `ws://<signalk-host>:<port>/signal
 
 Vorzeichen-Konvention: Kurs steigt = Drehung nach Steuerbord, Ruderwinkel positiv = Steuerbord.
 
+### Inbetriebnahme und Datenempfang
+
+Unter **Einstellungen** zeigt die Empfangszeile je Sensor die Anzahl gültiger Werte seit dem WebSocket-Verbindungsaufbau und das Alter seit Empfang am ESP. Das Alter ist keine Messung der Laufzeit vom Sensor zum Server. Ein einmaliger Startwert kann aus dem Server-Cache stammen. Bei Problemen zwei Anzeigen im Abstand von zehn Sekunden vergleichen und die vier Pfade im Signal-K-Datenbrowser prüfen.
+
+- Rot bedeutet getrennt. Gelb bedeutet, dass das Senden des Abos fehlgeschlagen ist oder Kurs, SOG oder Ruder fehlen bzw. zu alt sind. Grün bedeutet, dass alle drei Pflichtwerte aktuell sind. Die AUTO-Freigabe hat zusätzliche Bedingungen.
+- Alle vier Pfade werden mit `instant` ohne `minPeriod` abonniert. Kurs und Ruder verfallen standardmäßig nach 1 s, SOG nach 3 s. Es werden keine Ersatzwerte erzeugt.
+- Bei unbekanntem Umkehrspiel oder unbekannter Verzögerung (−1) bleibt die Bestätigung gesperrt. Teilwerte können ohne Bestätigung gespeichert werden. Beide Werte am Antrieb messen. Keine Platzhalter zur Freigabe verwenden. Bei älteren Profilen ggf. auch die AUTO-Obergrenze unter **Grenzen** prüfen (9 bis 12 km/h).
+
 ### Regelkonzept (Kaskade, 20 Hz)
 
 1. **Äußere Schleife (Kurs):** `Soll-Ruder = Kp · Kursfehler − Kd · ROT`
