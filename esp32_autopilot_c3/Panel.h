@@ -23,6 +23,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--blue)}
 #ready{margin:0 12px;font-size:15px;color:var(--muted)}
 .signal{margin-left:auto;white-space:nowrap;color:var(--muted)}
 #sk{width:11px;height:11px;border-radius:50%;background:var(--red);margin-right:8px}
+#sk.partial{background:#ffcb6b}
 #sk.on{background:var(--green)}
 #gear{display:grid;place-items:center;margin-left:16px;width:57px;padding:0}
 #main{display:grid;grid-template-columns:1.04fr 1fr;grid-template-rows:minmax(0,1fr) clamp(74px,12vh,104px);gap:var(--gap)}
@@ -144,7 +145,7 @@ progress::-webkit-progress-value{background:var(--blue)}
 <header class="top">
 <div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><circle cx="16" cy="16" r="14" /><path d="M16 6 23 24 16 20 9 24Z" /></svg>Autopilot</div>
 <span id="pill">STANDBY</span><span id="ready" role="status">Verbinde …</span>
-<div class="signal"><i id="sk"></i>Signal K</div>
+<div class="signal"><i id="sk"></i><span id="skLabel">Signal K</span></div>
 <button id="gear" onclick="toggleConfig()" aria-label="Einstellungen" disabled>
 <svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h6m4 0h8" /><circle cx="9" cy="6" r="2" /><circle cx="15" cy="12" r="2" /><circle cx="11" cy="18" r="2" /></svg></button>
 </header>
@@ -192,7 +193,7 @@ progress::-webkit-progress-value{background:var(--blue)}
 </div>
 </main>
 <section id="cfg" hidden>
-<div id="mechanics"></div>
+<div><div id="mechanics"></div><small id="rx"></small></div>
 <div id="groups"></div>
 <div class="box" id="pages"><div id="f"></div>
 <div id="jog" hidden>
@@ -353,7 +354,11 @@ function render(s){
  $('mb').disabled=!au&&!!s.block;
  sample(s);
  $('pill').textContent=au?'AUTO':'STANDBY';$('pill').className='pill'+(au?' auto':'');
- $('sk').className='dot'+(s.sk?' on':'');
+ const missing=[['Kurs',s.heading],['SOG',s.sog],['Ruder',s.rudder]].filter(([,v])=>!Number.isFinite(v)).map(([k])=>k);
+ $('sk').className='dot'+(!s.sk?'':missing.length||!s.subSent?' partial':' on');
+ $('skLabel').textContent=!s.sk?'SK getrennt':!s.subSent?'SK Abo-Fehler':missing.length?'Fehlt: '+missing.join(', '):'Signal K';
+ const rx=(label,x)=>label+' '+(x?.count||0)+'× / '+(x?.ageMs==null?'–':(x.ageMs/1000).toFixed(1)+' s');
+ $('rx').textContent=!s.sk?'Signal K getrennt':[rx('Kurs',s.hdgRx),rx('SOG',s.sogRx),rx('Ruder',s.rudRx),rx('ROT',s.rotRx),'JSON-Fehler '+s.jsonErrors].join(' · ');
  $('al').hidden=!s.alarm;$('al').textContent=s.alarm||'';
  if(s.heading!==null){if(cont===null){cont=s.heading;disp=cont}else cont+=w180(s.heading-cont);$('hd').textContent=pad(s.heading)+'\u00b0'}else $('hd').textContent='---';
  $('tg').setAttribute('transform','rotate('+s.target+')');$('tg').style.display=au?'':'none';
@@ -444,6 +449,21 @@ async function load(){
      l.appendChild(i);grid.appendChild(l)
    }
  }
+ const check=f.querySelector('[name=omccheck]');
+ const lash=f.querySelector('[name=lashdeg]'),delay=f.querySelector('[name=delayms]');
+ const hint=document.createElement('p');hint.className='help';hint.style.color='#ffcb6b';
+ check.parentElement.parentElement.before(hint);
+ function updateCheck(){
+   const missing=[];
+   if(!lash.value.trim()||!(Number(lash.value)>=0))missing.push('Umkehrspiel in °');
+   if(!delay.value.trim()||!Number.isInteger(Number(delay.value))||Number(delay.value)<0||Number(delay.value)>3000)missing.push('Verzögerung in ganzen ms (0–3000)');
+   check.disabled=missing.length>0;
+   if(check.disabled)check.checked=false;
+   hint.hidden=!check.disabled;
+   hint.textContent='Vor Bestätigung messen und eintragen: '+missing.join(' und ');
+ }
+ for(const i of [lash,delay])i.addEventListener('input',updateCheck);
+ updateCheck();
  loaded=true;selectGroup(active)
 }
 function fieldValue(i){
